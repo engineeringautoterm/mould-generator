@@ -52,6 +52,11 @@ summary{cursor:pointer;color:var(--acc);font-size:14px;padding:4px 0}
 .vt .seg button{flex:none;padding:6px 12px;min-height:34px}
 .ex{display:flex;gap:8px;align-items:center;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:4px 10px;font-size:13px}
 .ex input{width:110px}
+.fillbar{position:absolute;left:12px;right:12px;bottom:12px;display:flex;gap:10px;align-items:center;background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:6px 10px}
+.fillbar input{flex:1}
+.fillbar .btn{min-height:34px;padding:4px 14px}
+#fpct{white-space:nowrap;font-variant-numeric:tabular-nums;min-width:7.5em;text-align:right}
+.view.fill .key{bottom:66px}
 .key{position:absolute;left:12px;bottom:12px;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:6px 10px;font-size:12px;display:flex;gap:12px;flex-wrap:wrap}
 .key em{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
 .busy{position:absolute;right:12px;bottom:12px;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:6px 10px;font-size:13px}
@@ -98,6 +103,7 @@ summary{cursor:pointer;color:var(--acc);font-size:14px;padding:4px 0}
       <div id="draftCustom" hidden><label class="f"><span>Draft angle, °</span><input type="number" id="draftDeg" min="0.25" max="5" step="0.25" value="1.5"></label></div>
       <div id="coreMsg"></div>
       <div id="feedMsg" class="msg"></div>
+      <div id="fillMsg" class="msg">Open the <b>Fill</b> view to preview how the plastic flows in.</div>
       <div class="row"><button class="btn" id="feedReset">Reset gate to auto</button><span class="meta">Use Place gate in the 3D view to choose a spot.</span></div>
       <details id="adj"><summary>Adjust gate and runner</summary>
         <div class="seg" id="gateType" style="margin:6px 0 8px"><button data-v="direct">Direct gate</button><button data-v="side">Side gate + runner</button></div>
@@ -126,13 +132,14 @@ summary{cursor:pointer;color:var(--acc);font-size:14px;padding:4px 0}
   <main class="main">
     <div class="view" id="view">
       <div class="vt">
-        <div class="seg" id="show"><button data-v="check">Part check</button><button data-v="mould">Mould</button><button data-v="cut">Cut view</button></div>
+        <div class="seg" id="show"><button data-v="check">Part check</button><button data-v="mould">Mould</button><button data-v="cut">Cut view</button><button data-v="fill">Fill</button></div>
         <label class="ex">Open<input type="range" id="explode" min="0" max="1" step="0.01" value="0.45"></label>
         <button class="btn" id="fitv" style="min-height:34px;padding:6px 12px">Fit view</button>
         <button class="btn pri" id="pick" style="min-height:34px;padding:6px 14px">Place gate</button>
       </div>
       <div class="key" id="key"></div>
       <div class="busy" id="busy">Loading geometry engine…</div>
+      <div class="fillbar" id="fillbar" hidden><button class="btn pri" id="fplay" aria-label="Play fill">Play</button><input type="range" id="fpos" min="0" max="1" step="0.005" value="1" aria-label="Fill progress"><span id="fpct" class="meta">100%</span></div>
       <div class="hint" id="hint" hidden>Tap the part where the gate should go</div>
     </div>
     <div class="out">
@@ -148,6 +155,7 @@ summary{cursor:pointer;color:var(--acc);font-size:14px;padding:4px 0}
 <script type="module">
 import Module from './manifold.js';
 import * as C from './core.js';
+import * as F from './fill.js';
 const $ = id => document.getElementById(id);
 const DENS = { PP: .9, HDPE: .95, LDPE: .92, ABS: 1.05, PS: 1.05, PA6: 1.13, POM: 1.41, TPU: 1.2, PLA: 1.24, PETG: 1.27 };
 const S = { mach: 'mini', mat: 'sla', mode: null, plastic: 'PP', units: 1, orient: 0, draft: 'none', draftDeg: 1.5, show: 'mould',
@@ -298,11 +306,11 @@ function rebuild() {
     if (res) { res.A.delete(); res.B.delete(); }
     const bolts = S.bolts ?? (S.mat === 'alu');
     res = C.buildMould(M, part, partMesh, { ...eff, zp, mode, mat: S.mat, wall: adv.wall, roof: adv.roof, vents: S.vents, ventD: adv.ventD, bolts, pry: S.pry, pinClear: mat.pinClear, seat: adv.seatD > 0 ? 'cone' : 'flat', seatD: adv.seatD, seatAngle: adv.seatAngle, cores: coresF, coreHead: adv.coreHead, coreGrip: adv.coreGrip, coreClr: adv.coreClr });
-    res.post = post; res.tot = tot; res.zp = zp; res.eff = eff; res.mode = mode;
+    res.post = post; res.tot = tot; res.zp = zp; res.eff = eff; res.mode = mode; res.coresF = coresF;
     if (S.over.gateAt && res.info.gateDir) eff.angle = Math.round((Math.atan2(res.info.gateDir[1], res.info.gateDir[0]) / Math.PI * 180 + 360) % 360);
     $('bolts').checked = bolts;
     renderCores(); renderFeedFields(eff); renderAdv(adv); report(pre, post, tot, deg, draftFail, eff, mode, mach, mat);
-    draw(lvl <= 0); $('busy').hidden = true;
+    $('busy').hidden = true; $('fpct').dataset.v = ''; fillReport(); draw(lvl <= 0);
   } catch (e) { console.error(e); $('busy').hidden = false; $('busy').textContent = 'Could not build: ' + e.message; }
 }
 
@@ -356,6 +364,8 @@ function draw(refit) {
   else { clip.normal.set(1, 0, 0); clip.constant = -gp[0]; }
   clip.applyMatrix4(grp.matrixWorld);
   const planes = cut ? [clip] : [];
+  view.classList.toggle('fill', show === 'fill'); $('fillbar').hidden = show !== 'fill';
+  if (show === 'fill') { drawFill(); fitCam(refit); return; }
   // part, coloured by draft check
   const cols = new Float32Array(res.post.cls.length * 9);
   res.post.cls.forEach((c, i) => { for (let k = 0; k < 3; k++) cols.set(show === 'check' ? CLS[c] : [0.12, 0.45, 0.85], i * 9 + k * 3); });
@@ -376,9 +386,74 @@ function draw(refit) {
   $('key').innerHTML = show === 'check'
     ? `<span><em style="background:#8fa3ba"></em>OK</span><span><em style="background:#f2c733"></em>Low draft</span><span><em style="background:#fa8014"></em>No draft</span><span><em style="background:#d91a26"></em>Undercut</span>${res.cores.length ? '<span><em style="background:#7b4dff"></em>Formed by insert</span>' : ''}`
     : `<span><em style="background:${isAlu ? '#c9ced6' : '#e0a030'}"></em>Half A</span><span><em style="background:${isAlu ? '#aab1bb' : '#c98a20'}"></em>Half B</span><span><em style="background:#1f73d9"></em>Plastic shot</span>${res.cores.length ? '<span><em style="background:#7b4dff"></em>Inserts</span>' : ''}`;
-  if (refit || !draw.fitted || draw.lastMode !== res.mode) { const bk = res.info.block, bx = new THREE.Box3(new THREE.Vector3(bk.x0, bk.y0, bk.z0), new THREE.Vector3(bk.x1, bk.y1, bk.z1)).applyMatrix4(grp.matrixWorld), c = bx.getCenter(new THREE.Vector3()), r = bx.getSize(new THREE.Vector3()).length(); ctl.target.copy(c); cam.position.set(c.x + r * 0.9, c.y - r * 1.5, c.z + r * 1.0); draw.fitted = true; draw.lastMode = res.mode; }
+  fitCam(refit);
   $('dlA').textContent = res.mode === 'vice' ? 'Half A STL' : 'Half A (nozzle side) STL';
 }
+function fitCam(refit) {
+  if (refit || !draw.fitted || draw.lastMode !== res.mode) { const bk = res.info.block, bx = new THREE.Box3(new THREE.Vector3(bk.x0, bk.y0, bk.z0), new THREE.Vector3(bk.x1, bk.y1, bk.z1)).applyMatrix4(grp.matrixWorld), c = bx.getCenter(new THREE.Vector3()), r = bx.getSize(new THREE.Vector3()).length(); ctl.target.copy(c); cam.position.set(c.x + r * 0.9, c.y - r * 1.5, c.z + r * 1.0); draw.fitted = true; draw.lastMode = res.mode; }
+}
+// ---------- fill preview ----------
+const fillMat = new THREE.ShaderMaterial({ uniforms: { uT: { value: 1 } }, side: THREE.DoubleSide,
+  vertexShader: `attribute float ft; varying float vT; varying vec3 vN; void main(){ vT = ft; vN = normalize(normalMatrix * normal); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `uniform float uT; varying float vT; varying vec3 vN;
+    vec3 ramp(float t){ t = clamp(t, 0., 1.); vec3 a = vec3(.13,.33,.95), b = vec3(.08,.78,.82), c = vec3(.98,.83,.18), d = vec3(.9,.18,.14);
+      return t < .33 ? mix(a, b, t / .33) : t < .66 ? mix(b, c, (t - .33) / .33) : mix(c, d, (t - .66) / .34); }
+    void main(){ vec3 n = normalize(vN); if (!gl_FrontFacing) n = -n;
+      float l = .42 + .5 * max(dot(n, normalize(vec3(.3,.5,1.))), 0.) + .18 * max(dot(n, normalize(vec3(-.5,-.3,.4))), 0.);
+      vec3 col = vT < 0. ? vec3(.55) : vT <= uT ? ramp(vT) : vec3(.86,.88,.91);
+      if (vT >= 0. && abs(vT - uT) < .01 && uT < .999) col = vec3(1.);
+      gl_FragColor = vec4(col * l, 1.); }` });
+function fillGeo(mesh, f) { const g = geo(mesh), p = g.attributes.position.array, ft = new Float32Array(p.length / 3); for (let i = 0; i < ft.length; i++) ft[i] = f.sample(p[i * 3], p[i * 3 + 1], p[i * 3 + 2]); g.setAttribute('ft', new THREE.BufferAttribute(ft, 1)); return g; }
+function runFill() {
+  if (res.fill || res.fillBusy) return; res.fillBusy = true; const r = res;
+  $('busy').hidden = false; $('busy').textContent = 'Running the fill preview…';
+  setTimeout(() => {
+    try {
+      const chan = r.chanMesh ? new M.Manifold(new M.Mesh({ numProp: 3, vertProperties: r.chanMesh.vert, triVerts: r.chanMesh.tri })) : null;
+      r.fill = F.simulate(M, part, chan, { gate: r.info.sprueTop, zp: r.zp, plastic: S.plastic, machine: S.mach, nearInsert: p => C.inCores(r.coresF || [], p, 3) });
+      if (chan) chan.delete();
+    } catch (e) { console.error(e); r.fill = { error: e.message }; }
+    r.fillBusy = false; $('busy').hidden = true; if (r === res) { fillReport(); if (S.show === 'fill') draw(); }
+  }, 30);
+}
+function fillReport() {
+  const f = res.fill, el = $('fillMsg'); if (!f) { el.className = 'msg'; el.innerHTML = 'Open the <b>Fill</b> view to preview how the plastic flows in.'; return; }
+  if (f.error) { el.className = 'msg bad'; el.textContent = 'Fill preview failed: ' + f.error; return; }
+  const ok = f.ratio < f.limit * 0.7, tight = f.ratio < f.limit, trapped = f.traps.filter(t => !t.vented);
+  const verdict = ok ? 'Should fill' : tight ? 'Tight: shoot hot and fast' : 'Risk of a short shot';
+  el.className = 'msg ' + (ok ? 'ok' : tight ? 'warn' : 'bad');
+  const parts = [`<b>${verdict}.</b> Longest flow ${f.flowLen.toFixed(0)} mm through walls down to ${f.tmin.toFixed(1)} mm (flow to thickness ${f.ratio.toFixed(0)}; about ${f.limit.toFixed(0)} is the limit for ${S.plastic} on this press).`];
+  if (!tight) parts.push('Move the gate nearer the far end, thicken thin walls, or use the HoliPress for its higher pressure.');
+  if (f.thinPct > 1) parts.push(`${f.thinPct.toFixed(0)}% of the part is under 1 mm thick and may not fill.`);
+  if (trapped.length) parts.push(`<span style="color:var(--bad)">${trapped.length} spot${trapped.length > 1 ? 's' : ''} may trap air</span> (red dots) away from the split line: add a vent there or move the gate so they fill earlier.`);
+  else parts.push('Last spots to fill are on the split line or by an insert, where air can get out.');
+  if (f.weld.length > 20) parts.push('Orange marks show weld lines, where two flow fronts meet; these are weaker.');
+  if (f.unreached > 0.5) parts.push(`${f.unreached.toFixed(0)}% of the part is not connected to the gate.`);
+  parts.push('<span class="meta">Simplified preview: a guide for gate and vent placement, not a full flow simulation.</span>');
+  el.innerHTML = parts.join(' ');
+  $('fpct').dataset.v = verdict;
+}
+function drawFill() {
+  if (!res.fill) { runFill(); $('key').innerHTML = ''; return; }
+  const f = res.fill; if (f.error) return;
+  objs.part = new THREE.Mesh(fillGeo(partMesh, f), fillMat); grp.add(objs.part);
+  if (res.chanMesh) { objs.chan = new THREE.Mesh(fillGeo(res.chanMesh, f), fillMat); grp.add(objs.chan); }
+  const dot = (p, c, r) => { const m = new THREE.Mesh(new THREE.SphereGeometry(r, 16, 12), new THREE.MeshBasicMaterial({ color: c, depthTest: false })); m.position.set(...p); m.renderOrder = 5; grp.add(m); };
+  f.traps.forEach(t => dot(t.p, t.vented ? 0xf2a33a : 0xe0202a, Math.max(1, f.h * 2.2)));
+  if (f.weld.length) { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(f.weld.flat()), 3)); const pts = new THREE.Points(g, new THREE.PointsMaterial({ color: 0xff7a1a, size: 3, sizeAttenuation: false })); grp.add(pts); }
+  $('key').innerHTML = `<span><em style="background:linear-gradient(90deg,#2154f2,#14c7d1,#fad42e,#e62e24);width:44px"></em>first → last to fill</span><span><em style="background:#e0202a;border-radius:50%"></em>Air trap</span><span><em style="background:#f2a33a;border-radius:50%"></em>Last to fill, vented</span>${f.weld.length > 20 ? '<span><em style="background:#ff7a1a"></em>Weld line</span>' : ''}`;
+  setFill(+$('fpos').value);
+}
+function setFill(v) { fillMat.uniforms.uT.value = v; $('fpos').value = v; $('fpct').textContent = (v >= 0.999 ? 'Full' : Math.round(v * 100) + '% filled') + ($('fpct').dataset.v && v >= 0.999 ? ' · ' + $('fpct').dataset.v : ''); }
+let playing = 0;
+$('fpos').oninput = e => { playing = 0; $('fplay').textContent = 'Play'; setFill(+e.target.value); };
+$('fplay').onclick = () => {
+  if (playing) { playing = 0; $('fplay').textContent = 'Play'; return; }
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches; if (reduce) { setFill(1); return; }
+  let v = +$('fpos').value >= 0.999 ? 0 : +$('fpos').value, t0 = performance.now(), v0 = v; playing = 1; $('fplay').textContent = 'Pause';
+  const step = now => { if (!playing) return; v = Math.min(1, v0 + (now - t0) / 4500); setFill(v); if (v < 1) requestAnimationFrame(step); else { playing = 0; $('fplay').textContent = 'Play'; } };
+  requestAnimationFrame(step);
+};
 function place() {
   if (!res || !objs.A) return; const e = +$('explode').value * res.info.block.h * 0.9;
   objs.A.position.z = e * 0.6; objs.B.position.z = -e * 0.4;

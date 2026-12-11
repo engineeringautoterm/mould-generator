@@ -162,17 +162,24 @@ export function zHits(mesh, x, y) {
 export function thicknessAt(mesh, x, y) { const h = zHits(mesh, x, y); return h.length >= 2 ? { top: h[0], t: h[0] - h[1] } : null; }
 
 // support point of section polygons in direction (dx,dy)
-// furthest section point in a direction; on a flat edge, take the point nearest the middle of the part
+// gate spot facing a direction: on the outer edge whose wall faces that way, nearest the middle of the part,
+// and reachable straight from outside; falls back to the furthest point
 function support(polys, dx, dy) {
-  let bd = -Infinity; for (const p of polys) for (const q of p) bd = Math.max(bd, q[0] * dx + q[1] * dy);
   let best = null, off = Infinity;
-  for (const p of polys) for (let i = 0; i < p.length; i++) {
-    const a = p[i], b = p[(i + 1) % p.length], da = a[0] * dx + a[1] * dy, db = b[0] * dx + b[1] * dy;
-    if (da < bd - 0.3 && db < bd - 0.3) continue;
-    // closest point to the centre line along this near-extreme edge
-    const ex = b[0] - a[0], ey = b[1] - a[1], L = ex * ex + ey * ey, t = L ? Math.max(0, Math.min(1, -((a[0] * -dy + a[1] * dx) * (ex * -dy + ey * dx)) / (((ex * -dy + ey * dx) ** 2) || 1))) : 0;
-    for (const q of [a, b, [a[0] + ex * t, a[1] + ey * t]]) { if (q[0] * dx + q[1] * dy < bd - 0.3) continue; const o = Math.abs(q[0] * -dy + q[1] * dx); if (o < off) { off = o; best = q; } }
+  const reach = q => { const st = [q[0] + dx * 0.3, q[1] + dy * 0.3], far = [q[0] + dx * 1000, q[1] + dy * 1000]; return !polys.some(p => p.some((a, i) => segX(st, far, a, p[(i + 1) % p.length]))); };
+  for (const p of polys) {
+    if (sArea(p) <= 0) continue;
+    for (let i = 0; i < p.length; i++) {
+      const a = p[i], b = p[(i + 1) % p.length], ex = b[0] - a[0], ey = b[1] - a[1], L = Math.hypot(ex, ey); if (L < 1e-6) continue;
+      if ((ey * dx - ex * dy) / L < 0.9) continue; // wall must face the feed direction
+      // point on this edge closest to the line through the part centre along the feed direction
+      const pa = a[0] * -dy + a[1] * dx, pb = b[0] * -dy + b[1] * dx, t = Math.abs(pb - pa) < 1e-9 ? 0.5 : Math.max(0, Math.min(1, -pa / (pb - pa)));
+      const q = [a[0] + ex * t, a[1] + ey * t], o = Math.abs(q[0] * -dy + q[1] * dx);
+      if (o < off - 1e-6 && reach(q)) { off = o; best = q; }
+    }
   }
+  if (best) return best;
+  let bd = -Infinity; for (const p of polys) for (const q of p) { const d = q[0] * dx + q[1] * dy; if (d > bd) { bd = d; best = q; } }
   return best;
 }
 function sectionPolys(part, zp) { const b = part.boundingBox(), zs = Math.min(b.max[2] - 0.05, Math.max(b.min[2] + 0.05, zp)), cs = part.slice(zs), p = cs.toPolygons(); cs.delete(); return p; }

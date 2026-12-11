@@ -5,5 +5,6 @@ Static site, no build step: Netlify publishes this folder as it is.
 
 - `index.html` – the app
 - `core.js` – mould geometry (parting plane, draft, inserts, sprue/runner/gate, pins, vents)
+- `fill.js` – simplified fill preview (flow order, flow length, air traps, weld lines)
 - `manifold.*` – manifold-3d geometry engine (Apache-2.0)
 - `occt-import-js.*` – STEP reader, OpenCascade (LGPL-2.1)
