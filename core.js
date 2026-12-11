@@ -366,6 +366,11 @@ export function buildMould(M, part, mesh, o) {
   }
   // core insert heads need room around them
   let zLo = Math.min(b.min[2], zp) - o.roof, zHi = Math.max(b.max[2], zp) + o.roof;
+  if (o.backPins && ((o.backPins.screw || []).length || (o.backPins.eject || []).length)) {
+    // room behind the part for the strip, pin heads and their push stroke
+    const need = (o.backPins.stripT ?? 5) + 5 + (o.backPins.stroke ?? 3) + 3;
+    if ((o.backPins.half || 'A') === 'A') zHi = Math.max(zHi, b.max[2] + need); else zLo = Math.min(zLo, b.min[2] - need);
+  }
   for (const c of cores) {
     c.hs = Math.max(o.coreHead || 12, c.size * 1.5 + 4); const h = c.hs / 2 + 3, a = c.axisPt;
     if (Math.abs(c.d[2]) > 0.5) grow(a[0], a[1], h);
@@ -564,6 +569,16 @@ export function buildMould(M, part, mesh, o) {
     ventHoles.push(K(K(c.rotate(rot)).translate([vp[0] - d[0] * 0.3, vp[1] - d[1] * 0.3, vp[2] - d[2] * 0.3])));
     (info.ventHoles = info.ventHoles || []).push({ p: vp, d, len });
   }
+  // ---- pins from the back of the core half ----
+  let cutAextra = [], cutBextra = [];
+  let pinOut = [], pinCut = [];
+  if (o.backPins && ((o.backPins.screw || []).length || (o.backPins.eject || []).length)) {
+    const half = o.backPins.half || (info.coreUp ? 'B' : 'A');
+    const bp = backPins(M, { ...o.backPins, printed: mat.pins === 'printed' }, { K, half, A0, B0, part, mesh, X0, X1, Y0, Y1, Z0, Z1, clr: o.pinClear ?? (mat.pins === 'printed' ? 0.15 : 0.01) });
+    pinCut = bp.cut; pinOut = bp.solids.map(sd => ({ name: sd.name, kind: sd.kind, d: [0, 0, half === 'A' ? 1 : -1], rot: [0, 0, 0], mesh: meshOf(sd.man), size: sd.size }));
+    info.pinTable = bp.table; info.pinHalf = half; info.warnings.push(...bp.warn); info.stripRects = bp.rects;
+  }
+  if (info.pinHalf === 'B') cutBextra = pinCut; else cutAextra = pinCut;
   // ---- clamping screw slots: U-slots open to the long sides, through both halves; bolt head and nut sit in pockets inside the block ----
   const slots = [];
   if (o.slots) {
@@ -571,19 +586,22 @@ export function buildMould(M, part, mesh, o) {
     if (inset < r5 + 1.5) info.warnings.push('Side wall too thin for clamping screw slots; increase it to 12 mm or more.');
     else if (!bolt) info.warnings.push('Mould too thin for an M5 clamping bolt with nut.');
     else {
-      const longX = (X1 - X0) >= (Y1 - Y0), faces = longX ? [[0, -1], [0, 1]] : [[-1, 0], [1, 0]];
+      // long sides first; the short sides too when the long ones are crowded (pins, strips, sprue)
+      const longX = (X1 - X0) >= (Y1 - Y0), faces = longX ? [[0, -1], [0, 1], [-1, 0], [1, 0]] : [[-1, 0], [1, 0], [0, -1], [0, 1]];
       const feedSegs = [...(info.feedSegs || [])]; if (gateP && info.sprue) feedSegs.push([gateP, [info.sprue.x, info.sprue.y]]); if (info.sprueTop && gateP) feedSegs.push([[info.sprue?.x ?? gateP[0], info.sprue?.y ?? gateP[1]], [info.sprueTop[0], info.sprueTop[1]]]); if (info.direct) feedSegs.push([[info.direct.x, info.direct.y], [info.direct.x, info.direct.y]]);
       const okSlot = (x, y) => {
         if (x + rh > ext[0] - 2 && x - rh < ext[2] + 2 && y + rh > ext[1] - 2 && y - rh < ext[3] + 2) return false;
         if (pinPos.some(([px, py]) => Math.hypot(px - x, py - y) < pinR + rh + 2)) return false;
+        if ((info.stripRects || []).some(([x0, y0, x1, y1]) => x + rh + 1.5 > x0 && x - rh - 1.5 < x1 && y + rh + 1.5 > y0 && y - rh - 1.5 < y1)) return false;
         if (boltPos.some(([px, py]) => Math.hypot(px - x, py - y) < r5 + rh + 3)) return false;
         if (feedSegs.some(([a2, b2]) => distSeg([x, y], a2, b2) < rr + rh + 2)) return false;
         for (const c of cores) { if (Math.abs(c.d[2]) > 0.5) continue; const px = -c.d[1], py = c.d[0], lat = Math.abs((x - c.axisPt[0]) * px + (y - c.axisPt[1]) * py), along = (x - c.axisPt[0]) * c.d[0] + (y - c.axisPt[1]) * c.d[1]; if (along > 0 && lat < c.hs / 2 + rh + 2) return false; }
         return true;
       };
-      for (const [fx, fy] of faces) {
+      for (const [fi, [fx, fy]] of faces.entries()) {
+        if (fi >= 2 && slots.length >= 4) break;
         let n = 0; const used = [];
-        for (const t of [0.25, 0.75, 0.15, 0.85, 0.35, 0.65, 0.5]) {
+        for (const t of [0.25, 0.75, 0.15, 0.85, 0.35, 0.65, 0.5, 0.1, 0.9, 0.2, 0.8, 0.3, 0.7, 0.4, 0.6, 0.45, 0.55]) {
           if (n >= 2) break;
           const x = fx ? (fx < 0 ? X0 + inset : X1 - inset) : X0 + (X1 - X0) * t, y = fy ? (fy < 0 ? Y0 + inset : Y1 - inset) : Y0 + (Y1 - Y0) * t;
           if (!okSlot(x, y) || used.some(u => Math.hypot(u[0] - x, u[1] - y) < 18)) continue;
@@ -598,8 +616,8 @@ export function buildMould(M, part, mesh, o) {
     }
   }
   info.slots = slots.length;
-  const cutA = [part, ...corePockets, ...ventHoles, ...slots, ...(chan ? [chan] : []), ...bolts, ...pry, ...(mat.pins === 'printed' ? pinsA : pinsA)];
-  const cutB = [part, ...corePockets, ...ventHoles, ...slots, ...(chan ? [chan] : []), ...vents, ...bolts, ...pry, ...(mat.pins === 'printed' ? [] : pinsB)];
+  const cutA = [...cutAextra, part, ...corePockets, ...ventHoles, ...slots, ...(chan ? [chan] : []), ...bolts, ...pry, ...(mat.pins === 'printed' ? pinsA : pinsA)];
+  const cutB = [...cutBextra, part, ...corePockets, ...ventHoles, ...slots, ...(chan ? [chan] : []), ...vents, ...bolts, ...pry, ...(mat.pins === 'printed' ? [] : pinsB)];
   let A = A0.subtract(K(Manifold.union(cutA)));
   let B = B0.subtract(K(Manifold.union(cutB)));
   if (mat.pins === 'printed' && pinsB.length) { const t = B; B = B.add(K(Manifold.union(pinsB))); t.delete(); }
@@ -615,7 +633,7 @@ export function buildMould(M, part, mesh, o) {
   const chanMesh = chan ? meshOf(chan) : null;
   for (const k of keep) { try { k.delete(); } catch (e) { } }
   info.cores = coreOut.length;
-  return { A, B, info, chanMesh, cores: coreOut };
+  return { A, B, info, chanMesh, cores: coreOut, pins: pinOut };
 }
 function segX(p1, p2, p3, p4) { const d = (p2[0] - p1[0]) * (p4[1] - p3[1]) - (p2[1] - p1[1]) * (p4[0] - p3[0]); if (Math.abs(d) < 1e-12) return false; const t = ((p3[0] - p1[0]) * (p4[1] - p3[1]) - (p3[1] - p1[1]) * (p4[0] - p3[0])) / d, u = ((p3[0] - p1[0]) * (p2[1] - p1[1]) - (p3[1] - p1[1]) * (p2[0] - p1[0])) / d; return t > 0 && t < 1 && u >= 0 && u <= 1; }
 function distSeg(p, a, b) { const dx = b[0] - a[0], dy = b[1] - a[1], l = dx * dx + dy * dy; let t = l ? ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l : 0; t = Math.max(0, Math.min(1, t)); return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy); }
@@ -745,6 +763,110 @@ export function splitRegions(M, part, mesh, zp, K = m => m) {
   const X = xs.length ? K(Manifold.union(xs)) : null, Y = ys.length ? K(Manifold.union(ys)) : null;
   xs.forEach(m => m.delete()); ys.forEach(m => m.delete());
   return { X, Y, env };
+}
+// ---------- pins from the back: screw-hole pins and ejector pins under a screwed strip (as on F107) ----------
+// Standard headed ejector pins (ISO 6751 / Meusburger E1710) go in from the back of the core half. Screw-hole pins
+// have their tip ground to the hole; ejector pins finish flush with the part. The heads sit in counterbores under
+// a strip in a pocket on the back face, held by countersunk M5 screws; a hole in the strip over each pin lets you
+// push the pins (and the part) out with a punch.
+export const EJ_HEAD = { 3: { dk: 6, k: 3 }, 4: { dk: 8, k: 3 }, 5: { dk: 10, k: 3 }, 6: { dk: 12, k: 5 } };
+const PIN_STOCK = [40, 50, 63, 80, 100, 125, 160];
+export function findPinSpots(M, part, mesh, env, zp, half = 'A', o = {}) {
+  const sgn = half === 'A' ? 1 : -1, g = rayGrid(mesh), out = { screw: [], eject: [] };
+  for (const h of env.holes) {
+    const L = h.levels.filter(l => sgn > 0 ? l.z >= h.zw - 0.01 : l.z <= h.zw + 0.01); if (!L.length) continue;
+    const zEnd = sgn > 0 ? Math.max(...L.map(l => l.z)) : Math.min(...L.map(l => l.z)), len = Math.abs(zEnd - h.zw);
+    const aw = Math.min(...h.levels.map(l => Math.abs(sArea(l.q)))), amax = Math.max(...L.map(l => Math.abs(sArea(l.q))));
+    const dw = 2 * Math.sqrt(aw / Math.PI), dTop = 2 * Math.sqrt(amax / Math.PI);
+    if (len < 2 || dTop > 5.2 || dw < 0.8) continue;
+    // round enough for a turned pin tip
+    const q = L[L.length - 1].q; let r0 = Infinity, r1 = 0; for (const [x, y] of q) { const r = Math.hypot(x - h.c[0], y - h.c[1]); r0 = Math.min(r0, r); r1 = Math.max(r1, r); }
+    if (r1 - r0 > 0.35 * r1) continue;
+    const D = [3, 4, 5, 6].find(d => d >= dTop + 0.8); if (!D) continue;
+    out.screw.push({ kind: 'screw', x: h.c[0], y: h.c[1], zTip: h.zw, zEnd, D, dTip: dTop, dEnd: dw, len });
+  }
+  // ejector: flat spots that face the pin half, on the inside of the part (lowest first), clear of walls and screw pins
+  const b = part.boundingBox(), D = o.ejectD || 3, rr = D / 2 + 0.6, cands = [];
+  const topAt = (x, y) => { const hs = g.hits(x, y); return hs.length ? (sgn > 0 ? Math.max(...hs) : Math.min(...hs)) : null; };
+  for (let x = b.min[0] + rr; x <= b.max[0] - rr; x += 1) for (let y = b.min[1] + rr; y <= b.max[1] - rr; y += 1) {
+    const z = topAt(x, y); if (z === null) continue;
+    let flat = true; for (let k = 0; k < 8 && flat; k++) { const a = k * Math.PI / 4, z2 = topAt(x + Math.cos(a) * rr, y + Math.sin(a) * rr); if (z2 === null || Math.abs(z2 - z) > 0.03) flat = false; }
+    if (!flat) continue;
+    cands.push({ x, y, z });
+  }
+  const zIn = sgn > 0 ? Math.min(...cands.map(c => c.z)) : Math.max(...cands.map(c => c.z));
+  const cx = (b.min[0] + b.max[0]) / 2, cy = (b.min[1] + b.max[1]) / 2;
+  const ok = c => out.screw.every(p => Math.hypot(p.x - c.x, p.y - c.y) > p.D / 2 + D / 2 + 3);
+  // like F107: put the ejector in a row with screw-hole pins, midway between two of them, so they share a strip
+  const rows = []; for (const p of out.screw) for (const q of out.screw) if (p !== q && Math.abs(p.x - q.x) < 2.5 && p.y < q.y) rows.push({ x: (p.x + q.x) / 2, y: (p.y + q.y) / 2, ax: 'y' }); else if (p !== q && Math.abs(p.y - q.y) < 2.5 && p.x < q.x) rows.push({ x: (p.x + q.x) / 2, y: (p.y + q.y) / 2, ax: 'x' });
+  const rowD = c => rows.length ? Math.min(...rows.map(r => (r.ax === 'y' ? Math.abs(c.x - r.x) : Math.abs(c.y - r.y)) * 10 + Math.hypot(c.x - r.x, c.y - r.y))) : Math.hypot(c.x - cx, c.y - cy);
+  const inside = cands.filter(c => Math.abs(c.z - zIn) < 0.3 && ok(c)).sort((a, c) => rowD(a) - rowD(c));
+  out.ejectCands = inside;
+  return out;
+}
+export function backPins(M, o, c) {
+  const { Manifold, CrossSection } = M, K = c.K, sgn = c.half === 'A' ? 1 : -1, back = sgn > 0 ? c.Z1 : c.Z0, H0 = c.half === 'A' ? c.A0 : c.B0;
+  const stripT = o.stripT ?? 5, stroke = o.stroke ?? 3, clr = c.clr, warn = [], cut = [], solids = [], table = [];
+  const cyl = (x, y, r, za, zb) => K(Manifold.cylinder(Math.abs(zb - za), r, r, 40).translate([x, y, Math.min(za, zb)]));
+  const g = rayGrid(c.mesh), faceAt = (x, y) => { const hs = g.hits(x, y); return hs.length ? (sgn > 0 ? Math.max(...hs) : Math.min(...hs)) : null; };
+  const pins = [...(o.screw || []), ...(o.eject || []).map(e => ({ kind: 'eject', x: e.x, y: e.y, D: e.D || 3 }))];
+  const headTop = back - sgn * stripT;
+  pins.forEach((p, n) => {
+    const hd = EJ_HEAD[p.D], hb = headTop - sgn * hd.k;
+    const face = p.kind === 'screw' ? p.zEnd : faceAt(p.x, p.y); if (face === null) { warn.push(`Pin ${n + 1} is not over the part; skipped.`); return; }
+    const zTip = p.kind === 'screw' ? p.zTip : face;
+    if ((hb - sgn * stroke - sgn * 2 - face) * sgn < 0) { warn.push(`Not enough room behind pin ${n + 1} for its head and stroke; make the ${c.half === 'A' ? 'top' : 'bottom'} half thicker (Roof).`); return; }
+    const shank = K(K(cyl(p.x, p.y, p.D / 2, zTip - sgn * 0.02, hb).intersect(H0)).subtract(c.part));
+    const pin = K(shank.add(cyl(p.x, p.y, hd.dk / 2, hb, headTop)));
+    cut.push(K(cyl(p.x, p.y, p.D / 2 + clr, zTip - sgn * 0.05, back).intersect(H0)), cyl(p.x, p.y, hd.dk / 2 + 0.3, hb - sgn * stroke, back));
+    const L = Math.abs(headTop - zTip), stock = PIN_STOCK.find(l => l >= L + 2) || Math.ceil(L);
+    p.n = n + 1; p.L = L; p.hb = hb;
+    table.push({ n: n + 1, kind: p.kind, D: p.D, x: p.x, y: p.y, stock: `E1710/${p.D}x${stock}`, cut: +L.toFixed(2),
+      tip: p.kind === 'screw' ? `tip Ø${p.dTip.toFixed(2)} → Ø${p.dEnd.toFixed(2)} over ${p.len.toFixed(2)} mm, shoulder Ø${p.D}` : 'face flush with the part (follow its shape)' });
+    solids.push({ name: `${p.kind === 'screw' ? 'Screw-hole pin' : 'Ejector pin'} ${n + 1} (Ø${p.D})`, kind: 'pin', man: pin });
+  });
+  // strips: pins in a row share one strip; screws at both ends
+  const placed = pins.filter(p => p.L), strips = [], rects = [];
+  const group = axis => { const k = axis === 'y' ? 'x' : 'y', srt = [...placed].sort((a, b) => a[k] - b[k]), gs = []; for (const p of srt) { const gp = gs[gs.length - 1]; if (gp && Math.abs(p[k] - gp[0][k]) < 3) gp.push(p); else gs.push([p]); } return gs; };
+  const gy = group('y'), gx = group('x'), axis = gy.length <= gx.length ? 'y' : 'x', groups = axis === 'y' ? gy : gx;
+  groups.forEach((gp, si) => {
+    const a = axis === 'y' ? 'y' : 'x', b = axis === 'y' ? 'x' : 'y', dk = Math.max(...gp.map(p => EJ_HEAD[p.D].dk));
+    const lo = Math.min(...gp.map(p => p[a])), hi = Math.max(...gp.map(p => p[a])), mid = gp.reduce((s, p) => s + p[b], 0) / gp.length, dev = Math.max(...gp.map(p => Math.abs(p[b] - mid)));
+    const W = Math.max(14, dk + 6 + 2 * dev), srt = [...gp].sort((p, q) => p[a] - q[a]), rad = p => EJ_HEAD[p.D].dk / 2;
+    // screws go in the gaps between pins when there is room (as on F107), otherwise past the ends
+    const gaps = []; for (let k = 0; k + 1 < srt.length; k++) { const p = srt[k], q = srt[k + 1], room = (q[a] - rad(q)) - (p[a] + rad(p)); gaps.push({ lo: p[a] + rad(p), hi: q[a] - rad(q), room }); }
+    let screws = [];
+    const big = gaps.filter(g2 => g2.room >= 14 + 2 * 3.75).sort((u, w) => w.room - u.room);
+    const one = gaps.filter(g2 => g2.room >= 2 * 2.75 + 2).sort((u, w) => w.room - u.room);
+    if (one.length >= 2) screws = one.slice(0, 2).map(g2 => (g2.lo + g2.hi) / 2);
+    else if (big.length) { const m2 = (big[0].lo + big[0].hi) / 2; screws = [m2 - 7, m2 + 7]; }
+    const inner = screws.length === 2, ends = dk / 2 + 6.5;
+    if (!inner) screws = [lo - ends, hi + ends];
+    const sA = Math.min(lo - dk / 2 - 4.5, ...screws.map(u => u - 6)), sB = Math.max(hi + dk / 2 + 4.5, ...screws.map(u => u + 6)), Ls = sB - sA;
+    const at = (u, v) => a === 'y' ? [v, u] : [u, v];
+    const rect = (l, w, r) => K(K(CrossSection.square([l - 2 * r, w - 2 * r], true)).offset(r, 'Round'));
+    const sec = rect(Ls, W, 3), c0 = at((sA + sB) / 2, mid), rot = a === 'y' ? 90 : 0;
+    const zs = sgn > 0 ? back - stripT : back;
+    const pocket = K(K(K(K(rect(Ls + 2 * Math.max(0.1, clr), W + 2 * Math.max(0.1, clr), 3.1).extrude(stripT + 1)).rotate([0, 0, rot])).translate([c0[0], c0[1], sgn > 0 ? back - stripT : back - 1])));
+    cut.push(pocket);
+    let strip = K(K(K(sec.extrude(stripT)).rotate([0, 0, rot])).translate([c0[0], c0[1], zs]));
+    const holes = [];
+    for (const p of gp) holes.push(cyl(p.x, p.y, (p.D + 1) / 2, zs - 1, zs + stripT + 1));
+    for (const u of screws) { const [x, y] = at(u, mid);
+      // countersunk M5 from the outside face, tapped hole into the half
+      holes.push(cyl(x, y, 2.75, zs - 1, zs + stripT + 1));
+      const outer = sgn > 0 ? zs + stripT : zs, csk = K(Manifold.cylinder(2.875 + 0.01, 2.75, 5.75, 40)); holes.push(K(sgn > 0 ? csk.translate([x, y, outer - 2.875]) : K(csk.rotate([180, 0, 0])).translate([x, y, outer + 2.875])));
+      // tapped by hand: aluminium gets a 1 mm spot to drill from; a print gets the Ø4.2 tapping hole
+      const depth = 10, zt = headTop - sgn * depth, f = faceAt(x, y);
+      if (f !== null && (zt - f) * sgn < 1.5) warn.push(`Strip ${si + 1} screw hole would come close to the cavity; check it.`);
+      cut.push(cyl(x, y, 2.1, o.printed ? zt : headTop - sgn * 1, headTop + sgn * 0.01));
+      table.push({ n: `S${si + 1}`, kind: 'tap', x, y, D: 5, note: `M5 for strip ${si + 1}: drill Ø4.2 × ${depth} mm and tap by hand${o.printed ? '' : ' (spot-marked)'}` }); }
+    strip = K(strip.subtract(K(Manifold.union(holes))));
+    strips.push({ name: `Strip ${si + 1} (${Ls.toFixed(0)} × ${W.toFixed(0)} × ${stripT})`, kind: 'strip', man: strip, size: [Ls, W, stripT] });
+    rects.push(a === 'y' ? [c0[0] - W / 2, c0[1] - Ls / 2, c0[0] + W / 2, c0[1] + Ls / 2] : [c0[0] - Ls / 2, c0[1] - W / 2, c0[0] + Ls / 2, c0[1] + W / 2]);
+    if (Math.min(c0[0] - Ls / 2 - c.X0, c.X1 - c0[0] - Ls / 2, c0[1] - W / 2 - c.Y0, c.Y1 - c0[1] - W / 2) < 0 && a === 'x' || Math.min(c0[1] - Ls / 2 - c.Y0, c.Y1 - c0[1] - Ls / 2) < 0 && a === 'y') warn.push(`Strip ${si + 1} runs off the mould; make the walls wider.`);
+  });
+  return { cut, solids: [...solids, ...strips], table, warn, rects };
 }
 export function insertHead(M, c, hz, tf, P, grip, clr) {
   const { Manifold } = M, hs = c.hs, ns = Math.min(hs - 3, Math.max(c.size + 2, hs * 0.55)), lip = Math.min(3, Math.max(1.5, P * 0.4)), kt = tf - lip, all = [];

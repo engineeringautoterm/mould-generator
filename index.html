@@ -112,6 +112,7 @@ summary{cursor:pointer;color:var(--acc);font-size:14px;padding:4px 0}
       <div class="seg" id="draftMode" style="margin-bottom:8px"><button data-v="none">No draft added</button><button data-v="auto">Auto</button><button data-v="custom">Custom</button></div>
       <div id="draftCustom" hidden><label class="f"><span>Draft angle, °</span><input type="number" id="draftDeg" min="0.25" max="5" step="0.25" value="1.5"></label></div>
       <div id="coreMsg"></div>
+      <div id="pinMsg" class="msg" hidden></div>
       <div id="feedMsg" class="msg"></div>
       <div id="fillMsg" class="msg">Open the <b>Fill</b> view to preview how the plastic flows in.</div>
       <div class="row"><button class="btn" id="feedReset">Reset gate to auto</button><span class="meta">Use Place gate in the 3D view to choose a spot.</span></div>
@@ -126,6 +127,7 @@ summary{cursor:pointer;color:var(--acc);font-size:14px;padding:4px 0}
       <div class="dl">
         <div class="dl" id="dlPieces"></div>
         <div class="dl" id="dlCores"></div>
+        <div class="dl" id="dlPins"></div>
         <button class="btn" id="dlP">Moulded part STL (with draft and shrinkage)</button>
       </div>
       <p class="meta" id="dlStatus">Halves are exported parting face up, in mm.</p>
@@ -224,7 +226,7 @@ import * as CAM from './cam.js';
 const $ = id => document.getElementById(id);
 const DENS = { PP: .9, HDPE: .95, LDPE: .92, ABS: 1.05, PS: 1.05, PA6: 1.13, POM: 1.41, TPU: 1.2, PLA: 1.24, PETG: 1.27 };
 const S = { mach: 'mini', mat: 'sla', mode: null, plastic: 'PP', units: 1, orient: 0, draft: 'none', draftDeg: 1.5, show: 'mould',
-  over: {}, adv: {}, vents: true, slots: true, bolts: null, pry: true, picking: false, name: 'sample', coreOff: {}, ventAt: [], gateN: '1' };
+  over: {}, adv: {}, vents: true, slots: true, bolts: null, pry: true, picking: false, name: 'sample', coreOff: {}, ventAt: [], gateN: '1', pins: { on: null, ejectAuto: true, ejectAt: [] } };
 let M, base = null, res = null, part = null, partMesh = null, autoF = null, zpAuto = 0;
 
 // ---------- three ----------
@@ -310,7 +312,7 @@ async function readStep(buf) {
   for (const m of r.meshes) { const p = m.attributes.position.array, ix = m.index.array; for (let i = 0; i < ix.length; i++) { pos[k++] = p[ix[i] * 3]; pos[k++] = p[ix[i] * 3 + 1]; pos[k++] = p[ix[i] * 3 + 2]; } }
   const mesh = C.weld(pos, 1e-6); mesh.emptyFaces = empty; return mesh;
 }
-function setBase(m, name) { if (base) base.delete(); base = m; S.name = name; S.over = {}; S.adv = {}; S.orient = 0; S.orient3 = null; $('pname').textContent = name === 'sample' ? 'Showing sample part: cap with boss and tab' : name === 'sample tee' ? 'Showing sample part: coolant tee with barbs' : name === 'casing hook' ? 'Showing sample part: casing hook' : name === 'back panel' ? 'Showing sample part: back panel 2025-04-2-V2' : 'Loaded: ' + name; S.coreOff = {}; S.ventAt = []; S.ventLast = null; schedule(0); }
+function setBase(m, name) { if (base) base.delete(); base = m; S.name = name; S.over = {}; S.adv = {}; S.orient = 0; S.orient3 = null; $('pname').textContent = name === 'sample' ? 'Showing sample part: cap with boss and tab' : name === 'sample tee' ? 'Showing sample part: coolant tee with barbs' : name === 'casing hook' ? 'Showing sample part: casing hook' : name === 'back panel' ? 'Showing sample part: back panel 2025-04-2-V2' : 'Loaded: ' + name; S.coreOff = {}; S.ventAt = []; S.ventLast = null; S.pins = { on: null, ejectAuto: true, ejectAt: [] }; schedule(0); }
 const scaled = () => base.scale([S.units, S.units, S.units]);
 
 // ---------- adjustable fields (semi-auto) ----------
@@ -375,7 +377,10 @@ function rebuild() {
     partMesh = C.meshOf(part); const zp = adv.zp * s;
     const coresF = (three ? C.findCores(M, part, DIR3) : C.findCores(M, part)).filter(coreOn), fpF = three ? T.fixedPins(M, part) : null;
     const maskF = C.coreMask(partMesh, three ? [...coresF, ...fpF.down, ...fpF.side] : coresF);
-    const tdF = C.triData(partMesh), post = three ? T.classify3(partMesh, zp, 0, mat.recDraft, maskF) : C.classify(tdF, zp, mat.recDraft, maskF, C.envelope(partMesh, part));
+    const tdF = C.triData(partMesh), envF = three ? null : C.envelope(partMesh, part), post = three ? T.classify3(partMesh, zp, 0, mat.recDraft, maskF) : C.classify(tdF, zp, mat.recDraft, maskF, envF);
+    const spots = three ? null : C.findPinSpots(M, part, partMesh, envF, zp, 'A');
+    const pinsOn = !three && (S.pins.on ?? spots.screw.length > 0);
+    const backPins = pinsOn ? { half: 'A', screw: spots.screw, eject: [...(S.pins.ejectAt.length ? [] : S.pins.ejectAuto ? spots.ejectCands.slice(0, 1) : []), ...S.pins.ejectAt.map(q => ({ x: q[0], y: q[1] }))] } : null;
     // feed
     const machEff = { ...mach, nozzle: adv.nozzle };
     autoF = three ? { gateType: 'direct', sprueD: adv.nozzle + 0.5, directX: zp, ...T.autoFeed3(part, partMesh, zp, coresF) } : C.autoFeed(part, partMesh, zp, mode, machEff, mat, coresF);
@@ -388,7 +393,7 @@ function rebuild() {
       res.pieces.forEach(p => p.exp = () => T.stlPiece(M, p));
       res.fixed = fpF;
     } else {
-    res = C.buildMould(M, part, partMesh, { ...eff, zp, mode, mat: S.mat, wall: adv.wall, roof: adv.roof, vents: S.vents, ventD: adv.ventD, bolts, pry: S.pry, pinClear: mat.pinClear, seat: adv.seatD > 0 ? 'cone' : 'flat', seatD: adv.seatD, seatAngle: adv.seatAngle, cores: coresF, coreHead: adv.coreHead, coreGrip: adv.coreGrip, coreClr: adv.coreClr, ventAt: S.ventAt, ventHoleD: adv.ventHoleD, slots: S.slots , ventLast: S.ventLast, ventLastGates: S.ventLastGates });
+    res = C.buildMould(M, part, partMesh, { ...eff, zp, mode, mat: S.mat, wall: adv.wall, roof: adv.roof, vents: S.vents, ventD: adv.ventD, bolts, pry: S.pry, pinClear: mat.pinClear, seat: adv.seatD > 0 ? 'cone' : 'flat', seatD: adv.seatD, seatAngle: adv.seatAngle, cores: coresF, coreHead: adv.coreHead, coreGrip: adv.coreGrip, coreClr: adv.coreClr, ventAt: S.ventAt, ventHoleD: adv.ventHoleD, slots: S.slots , ventLast: S.ventLast, ventLastGates: S.ventLastGates, backPins });
     const rA = res.A, rB = res.B;
     res.pieces = [{ key: 'A', name: mode === 'vice' ? 'Half A' : 'Half A (nozzle side)', man: rA, out: [0, 0, 1], exp: () => C.stlBinary(C.meshOf(rA), true) }, { key: 'B', name: 'Half B', man: rB, out: [0, 0, -1], exp: () => C.stlBinary(C.meshOf(rB), false) }];
     }
@@ -397,7 +402,8 @@ function rebuild() {
     res.post = post; res.tot = tot; res.zp = zp; res.eff = eff; res.mode = mode; res.coresF = coresF;
     if (S.over.gateAt && res.info.gateDir) eff.angle = Math.round((Math.atan2(res.info.gateDir[1], res.info.gateDir[0]) / Math.PI * 180 + 360) % 360);
     $('bolts').checked = bolts;
-    renderCores(); renderFeedFields(eff); renderAdv(adv); report(pre, post, tot, deg, draftFail, eff, mode, mach, mat);
+    res.spots = spots; res.pinsOn = pinsOn; if (!res.pins) res.pins = [];
+    renderCores(); renderPins(); renderFeedFields(eff); renderAdv(adv); report(pre, post, tot, deg, draftFail, eff, mode, mach, mat);
     $('busy').hidden = true; $('fpct').dataset.v = ''; fillReport(); if (S.tab === 'cnc') cncPieces(); else draw(lvl <= 0);
   } catch (e) { console.error(e); $('busy').hidden = false; $('busy').textContent = 'Could not build: ' + e.message; }
 }
@@ -464,6 +470,8 @@ function draw(refit) {
   grp.add(objs.part);
   objs.cores = [];
   if (show !== 'check') res.cores.forEach(c => { const m = new THREE.Mesh(geo(c.mesh), new THREE.MeshStandardMaterial({ color: 0x7b4dff, roughness: 0.45, clippingPlanes: planes })); m.userData.d = c.d; objs.cores.push(m); grp.add(m); });
+  objs.pinsM = [];
+  if (show !== 'check') (res.pins || []).forEach(c => { const m = new THREE.Mesh(geo(c.mesh), new THREE.MeshStandardMaterial({ color: c.kind === 'strip' ? 0x8c96a3 : 0xd4a017, metalness: 0.5, roughness: 0.35, clippingPlanes: planes })); m.userData.out = c.d; objs.pinsM.push(m); grp.add(m); });
   if (res.chanMesh && show !== 'check') { objs.chan = new THREE.Mesh(geo(res.chanMesh), new THREE.MeshStandardMaterial({ color: 0x1f73d9, roughness: 0.5, clippingPlanes: planes })); grp.add(objs.chan); }
   if (show !== 'check') {
     const mk = (m, tint) => new THREE.MeshStandardMaterial(isAlu
@@ -476,7 +484,7 @@ function draw(refit) {
   place();
   $('key').innerHTML = show === 'check'
     ? `<span><em style="background:#8fa3ba"></em>OK</span><span><em style="background:#f2c733"></em>Low draft</span><span><em style="background:#fa8014"></em>No draft</span><span><em style="background:#d91a26"></em>Undercut</span>${res.cores.length ? '<span><em style="background:#7b4dff"></em>Formed by insert</span>' : ''}`
-    : `${res.pieces.map((p, i) => `<span><em style="background:#${PCOL[isAlu ? 1 : 0][i].toString(16).padStart(6, '0')}"></em>${p.name}</span>`).join('')}<span><em style="background:#1f73d9"></em>Plastic shot</span>${res.cores.length ? '<span><em style="background:#7b4dff"></em>Inserts</span>' : ''}`;
+    : `${res.pieces.map((p, i) => `<span><em style="background:#${PCOL[isAlu ? 1 : 0][i].toString(16).padStart(6, '0')}"></em>${p.name}</span>`).join('')}<span><em style="background:#1f73d9"></em>Plastic shot</span>${res.cores.length ? '<span><em style="background:#7b4dff"></em>Inserts</span>' : ''}${(res.pins || []).length ? '<span><em style="background:#d4a017"></em>Pins</span><span><em style="background:#8c96a3"></em>Strips</span>' : ''}`;
   fitCam(refit);
   $('dlPieces').innerHTML = res.pieces.map((p, i) => `<button class="btn pri" data-i="${i}">${p.name} STL</button>`).join('');
 }
@@ -566,6 +574,7 @@ $('fplay').onclick = () => {
 function place() {
   if (!res || !objs.pieces) return; const bk = res.info.block, e = +$('explode').value * 0.9;
   objs.pieces.forEach(m => { const o = m.userData.out, k = o[2] > 0 ? 0.6 : 0.4; m.position.set(o[0] * e * bk.w * 0.5, o[1] * e * bk.d * 0.5, o[2] * e * bk.h * (res.three ? 0.5 : k)); });
+  (objs.pinsM || []).forEach(m => { const o = m.userData.out; m.position.set(0, 0, o[2] * e * bk.h * (o[2] > 0 ? 0.6 : 0.4)); });
   (objs.cores || []).forEach(m => { const d = m.userData.d, k = +$('explode').value * 40; m.position.set(d[0] * k, d[1] * k, d[2] * k); }); objs.part.position.z = 0; if (objs.chan) objs.chan.position.z = 0;
 }
 // pick gate
@@ -580,11 +589,34 @@ renderer.domElement.addEventListener('pointerup', ev => {
   ndc.set((ev.clientX - r.left) / r.width * 2 - 1, -(ev.clientY - r.top) / r.height * 2 + 1); ray.setFromCamera(ndc, cam);
   const hit = ray.intersectObject(objs.part)[0]; if (!hit) { $('hint').textContent = 'Missed the part: tap right on it'; return; }
   const p = objs.part.worldToLocal(hit.point.clone());
+  if (S.picking === 'eject') { S.pins.ejectAt.push([+p.x.toFixed(2), +p.y.toFixed(2)]); S.pins.on = true; endPick(); S.show = 'mould'; syncSegs(); schedule(3); return; }
   if (res.three) S.over.directY = +p.y.toFixed(1);
   else if (res.eff.gateType === 'direct') { S.over.directX = +p.x.toFixed(1); S.over.directY = +p.y.toFixed(1); }
   else { S.over.gateAt = [+p.x.toFixed(2), +p.y.toFixed(2)]; delete S.over.angle; }
   S.ventAt = []; endPick(); S.show = 'mould'; syncSegs(); schedule(3);
 }, true);
+function renderPins() {
+  const el = $('pinMsg'), dl = $('dlPins');
+  if (!res || res.three || !res.spots) { el.hidden = true; dl.innerHTML = ''; return; }
+  el.hidden = false; const sp = res.spots, t = res.info.pinTable || [], pins = t.filter(r => r.kind !== 'tap'), taps = t.filter(r => r.kind === 'tap');
+  const nS = pins.filter(r => r.kind === 'screw').length, nE = pins.filter(r => r.kind === 'eject').length, strips = (res.pins || []).filter(c => c.kind === 'strip');
+  const esc = v => String(v).replace(/[<&]/g, '');
+  let h = `<label class="chk" style="margin:0 0 6px"><input type="checkbox" id="pinsOn" ${res.pinsOn ? 'checked' : ''}>Pins from the back (ejector pins under a strip)</label>`;
+  if (res.pinsOn) {
+    h += `${nS ? `${nS} screw hole${nS > 1 ? 's' : ''} moulded by pins that also push the part out. ` : ''}${nE} ejector pin${nE !== 1 ? 's' : ''}${S.pins.ejectAt.length ? ' where you tapped' : nE ? ' on a flat spot inside' + (nS ? ', in a row with screw pins' : '') : ''}. Heads sit under ${strips.length} strip${strips.length !== 1 ? 's' : ''} in pockets on the back of half A, held by countersunk M5 screws; push the pins out through the hole over each one with a punch.`;
+    h += `<div style="margin:6px 0;display:flex;gap:6px;flex-wrap:wrap"><button class="btn" data-act="ejpick">Place an ejector pin</button>${S.pins.ejectAt.length ? '<button class="btn" data-act="ejauto">Back to auto</button>' : `<button class="btn" data-act="ejnone">${S.pins.ejectAuto ? 'No ejector pin' : 'Auto ejector pin'}</button>`}</div>`;
+    if (pins.length) h += '<div class="meta" style="margin-top:4px">' + pins.map(r => `Pin ${r.n}: ${esc(r.stock)}, cut to ${r.cut} mm (head to tip); ${esc(r.tip)}`).join('<br>') + (taps.length ? `<br>Strip screws: ${taps.length} × M5 countersunk; ${S.mat === 'alu' ? 'positions spot-marked, drill Ø4.2 × 10 and tap by hand' : 'Ø4.2 holes printed, tap by hand'}.` : '') + `<br>Pin holes: ${S.mat === 'alu' ? 'the CNC roughs them; ream through' : 'printed with clearance; ream if tight'} to the pin size for a sliding fit.</div>`;
+  } else h += sp.screw.length ? '' : 'No screw holes found to mould with pins. Tick to add an ejector pin anyway.';
+  el.innerHTML = h;
+  dl.innerHTML = (res.pins || []).map((c, i) => `<button class="btn" data-i="${i}">${esc(c.name)} STL</button>`).join('');
+}
+$('pinMsg').addEventListener('change', e => { if (e.target.id === 'pinsOn') { S.pins.on = e.target.checked; schedule(3); } });
+$('pinMsg').addEventListener('click', e => { const b = e.target.closest('button[data-act]'); if (!b) return; const a = b.dataset.act;
+  if (a === 'ejpick') { S.picking = 'eject'; $('pick').classList.add('on'); $('pick').classList.remove('pri'); $('pick').textContent = 'Cancel'; $('hint').textContent = 'Turn the view as usual, then tap the part where an ejector pin should push'; $('hint').hidden = false; if (S.show !== 'check') { S.show = 'check'; syncSegs(); draw(); } return; }
+  if (a === 'ejauto') { S.pins.ejectAt = []; S.pins.ejectAuto = true; }
+  if (a === 'ejnone') { S.pins.ejectAuto = !S.pins.ejectAuto; }
+  schedule(3); });
+$('dlPins').addEventListener('click', e => { const b = e.target.closest('button'); if (!b || !res) return; const c = (res.pins || [])[+b.dataset.i]; if (c) save(C.stlBinary(c.mesh, false), nm(c.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/-+$/, ''))); });
 function endPick() { S.picking = false; $('pick').classList.remove('on'); $('pick').textContent = 'Place gate'; $('pick').classList.add('pri'); $('hint').hidden = true; }
 
 // downloads
