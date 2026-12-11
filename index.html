@@ -108,6 +108,7 @@ summary{cursor:pointer;color:var(--acc);font-size:14px;padding:4px 0}
       <div class="row"><button class="btn" id="feedReset">Reset gate to auto</button><span class="meta">Use Place gate in the 3D view to choose a spot.</span></div>
       <details id="adj"><summary>Adjust gate and runner</summary>
         <div class="seg" id="gateType" style="margin:6px 0 8px"><button data-v="direct">Direct gate</button><button data-v="side">Side gate + runner</button></div>
+        <div class="seg" id="gateN" style="margin:0 0 8px"><button data-v="1">One gate</button><button data-v="2">Two gates</button></div>
         <div id="feedFields"></div>
       </details>
     </section>
@@ -160,7 +161,7 @@ import * as F from './fill.js';
 const $ = id => document.getElementById(id);
 const DENS = { PP: .9, HDPE: .95, LDPE: .92, ABS: 1.05, PS: 1.05, PA6: 1.13, POM: 1.41, TPU: 1.2, PLA: 1.24, PETG: 1.27 };
 const S = { mach: 'mini', mat: 'sla', mode: null, plastic: 'PP', units: 1, orient: 0, draft: 'none', draftDeg: 1.5, show: 'mould',
-  over: {}, adv: {}, vents: true, bolts: null, pry: true, picking: false, name: 'sample', coreOff: {} };
+  over: {}, adv: {}, vents: true, bolts: null, pry: true, picking: false, name: 'sample', coreOff: {}, ventAt: [], gateN: '1' };
 let M, base = null, res = null, part = null, partMesh = null, autoF = null, zpAuto = 0;
 
 // ---------- three ----------
@@ -194,18 +195,19 @@ function seg(id, key, cb) {
 }
 const segs = [seg('mach', 'mach', () => { S.over = {}; S.adv = {}; schedule(2); }), seg('mat', 'mat', () => { S.adv = {}; schedule(2); }), seg('mode', 'mode', () => { S.over = {}; schedule(2); }),
   seg('draftMode', 'draft', () => { $('draftCustom').hidden = S.draft !== 'custom'; schedule(1); }), seg('show', 'show', () => draw()),
-  seg('gateType', 'gate', () => { S.over.gateType = S.gate; schedule(3); })];
+  seg('gateType', 'gate', () => { S.over.gateType = S.gate; schedule(3); }),
+  seg('gateN', 'gateN', () => { S.over.gates = +S.gateN; S.ventAt = []; schedule(3); })];
 const syncSegs = () => segs.forEach(f => f());
 $('plastic').innerHTML = Object.entries(C.PLASTICS).map(([k, v]) => `<option value="${k}">${k} (${v} %)</option>`).join('');
 $('plastic').onchange = e => { S.plastic = e.target.value; delete S.adv.shrink; schedule(1); };
 $('units').onchange = e => { S.units = +e.target.value; schedule(0); };
 $('draftDeg').oninput = e => { S.draftDeg = +e.target.value || 0; schedule(1); };
-$('orAuto').onclick = () => { S.orient = C.autoOrient(M, scaled()); delete S.adv.zp; S.over = {}; schedule(0); };
-$('orTurn').onclick = () => { S.orient = (S.orient + 1) % C.ORIENTS.length; delete S.adv.zp; S.over = {}; schedule(0); };
+$('orAuto').onclick = () => { S.orient = C.autoOrient(M, scaled()); delete S.adv.zp; S.over = {}; S.ventAt = []; schedule(0); };
+$('orTurn').onclick = () => { S.orient = (S.orient + 1) % C.ORIENTS.length; delete S.adv.zp; S.over = {}; S.ventAt = []; schedule(0); };
 $('sample').onchange = e => { const v = e.target.value; e.target.value = ''; if (v === 'cap') setBase(C.samplePart(M), 'sample'); if (v === 'tee') { setBase(C.sampleTee(M), 'sample tee'); } };
 $('explode').oninput = () => place();
 $('fitv').onclick = () => { draw.fitted = false; draw(true); };
-$('feedReset').onclick = () => { S.over = {}; schedule(3); };
+$('feedReset').onclick = () => { S.over = {}; S.ventAt = []; schedule(3); };
 for (const k of ['vents', 'pry']) $(k).onchange = e => { S[k] = e.target.checked; schedule(3); };
 $('bolts').onchange = e => { S.bolts = e.target.checked; schedule(3); };
 $('pick').onclick = () => { if (S.picking) return endPick(); S.picking = true; $('pick').classList.add('on'); $('pick').classList.remove('pri'); $('pick').textContent = 'Cancel'; $('hint').textContent = 'Turn the view as usual, then tap the part where the gate should go'; $('hint').hidden = false; if (S.show !== 'check') { S.show = 'check'; syncSegs(); draw(); } const r = view.getBoundingClientRect(); if (r.top < 0 || r.bottom > innerHeight) view.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' }); };
@@ -243,18 +245,19 @@ async function readStep(buf) {
   for (const m of r.meshes) { const p = m.attributes.position.array, ix = m.index.array; for (let i = 0; i < ix.length; i++) { pos[k++] = p[ix[i] * 3]; pos[k++] = p[ix[i] * 3 + 1]; pos[k++] = p[ix[i] * 3 + 2]; } }
   const mesh = C.weld(pos, 1e-6); mesh.emptyFaces = empty; return mesh;
 }
-function setBase(m, name) { if (base) base.delete(); base = m; S.name = name; S.over = {}; S.adv = {}; S.orient = 0; $('pname').textContent = name === 'sample' ? 'Showing sample part: cap with boss and tab' : name === 'sample tee' ? 'Showing sample part: coolant tee with barbs' : 'Loaded: ' + name; S.coreOff = {}; schedule(0); }
+function setBase(m, name) { if (base) base.delete(); base = m; S.name = name; S.over = {}; S.adv = {}; S.orient = 0; $('pname').textContent = name === 'sample' ? 'Showing sample part: cap with boss and tab' : name === 'sample tee' ? 'Showing sample part: coolant tee with barbs' : 'Loaded: ' + name; S.coreOff = {}; S.ventAt = []; schedule(0); }
 const scaled = () => base.scale([S.units, S.units, S.units]);
 
 // ---------- adjustable fields (semi-auto) ----------
-const FEED = [['angle', 'Gate side, °', 15, 'side'], ['runnerD', 'Runner Ø, mm', 0.5, 'side'], ['runnerLen', 'Runner length, mm', 1, 'side'], ['gateW', 'Gate width, mm', 0.5, 'side'], ['gateT', 'Gate thickness, mm', 0.1, 'side'], ['directX', 'Sprue X, mm', 0.5, 'direct'], ['directY', 'Sprue Y, mm', 0.5, 'direct'], ['sprueD', 'Sprue entry Ø, mm', 0.5, 'all']];
+const FEED = [['angle', 'Gate side, °', 15, 'side'], ['runnerD', 'Runner Ø, mm', 0.5, 'side'], ['runnerLen', 'Runner length, mm', 1, 'side'], ['gateW', 'Gate width, mm', 0.5, 'side'], ['gateT', 'Gate thickness, mm', 0.1, 'side'], ['directX', 'Sprue X, mm', 0.5, 'direct'], ['directY', 'Sprue Y, mm', 0.5, 'direct'], ['gateSpread', 'Gate spacing from middle, mm', 0.5, 'two'], ['sprueD', 'Sprue entry Ø, mm', 0.5, 'all']];
 function fields(host, defs, vals, isOver, onSet) {
   host.innerHTML = defs.map(([k, l, st]) => `<label class="f"><span>${l}<small>${isOver(k) ? '' : 'auto'}</small></span><input type="number" step="${st}" id="fx_${k}" value="${+(+vals[k]).toFixed(2)}"></label>`).join('');
   defs.forEach(([k]) => { $('fx_' + k).onchange = e => { const v = parseFloat(e.target.value); if (isFinite(v)) onSet(k, v); }; });
 }
 function renderFeedFields(eff) {
-  S.gate = eff.gateType; syncSegs();
-  const defs = FEED.filter(d => d[3] === 'all' || d[3] === (eff.gateType === 'direct' ? 'direct' : 'side'));
+  S.gate = eff.gateType; S.gateN = String(eff.gates || 1); syncSegs(); $('gateN').hidden = eff.gateType === 'direct';
+  if (eff.gates === 2 && res?.info.gateSpread && !('gateSpread' in S.over)) eff.gateSpread = res.info.gateSpread;
+  const defs = FEED.filter(d => d[3] === 'all' || d[3] === (eff.gateType === 'direct' ? 'direct' : 'side') || (d[3] === 'two' && eff.gates === 2 && eff.gateType !== 'direct'));
   fields($('feedFields'), defs, eff, k => k in S.over || (k === 'angle' && 'gateAt' in S.over), (k, v) => { S.over[k] = v; if (k === 'angle') delete S.over.gateAt; schedule(3); });
   $('gateType').querySelector('[data-v=direct]').disabled = effMode() === 'vice';
 }
@@ -269,7 +272,7 @@ function renderCores() {
   $('dlCores').innerHTML = (res?.cores || []).map((c, i) => `<button class="btn" data-i="${i}">Insert, ${coreLabel(c.name)} side STL (print head down)</button>`).join('');
 }
 function renderAdv(adv) {
-  const defs = [['zp', 'Parting height, mm', 0.1], ['wall', 'Side wall, mm', 1], ['roof', 'Top and bottom wall, mm', 1], ['shrink', 'Shrinkage, %', 0.1], ['ventD', 'Vent depth, mm', 0.01], ['nozzle', 'Nozzle orifice Ø, mm', 0.5], ['seatD', 'Nozzle seat Ø, mm (0 = flat)', 0.5], ['seatAngle', 'Seat cone angle, °', 5], ['coreHead', 'Insert head, min square, mm', 1], ['coreGrip', 'Insert grip outside mould, mm', 1], ['coreClr', 'Insert clearance, mm', 0.01]];
+  const defs = [['zp', 'Parting height, mm', 0.1], ['wall', 'Side wall, mm', 1], ['roof', 'Top and bottom wall, mm', 1], ['shrink', 'Shrinkage, %', 0.1], ['ventD', 'Vent depth, mm', 0.01], ['nozzle', 'Nozzle orifice Ø, mm', 0.5], ['seatD', 'Nozzle seat Ø, mm (0 = flat)', 0.5], ['seatAngle', 'Seat cone angle, °', 5], ['coreHead', 'Insert head, min square, mm', 1], ['coreGrip', 'Insert grip outside mould, mm', 1], ['coreClr', 'Insert clearance, mm', 0.01], ['ventHoleD', 'Vent hole Ø, mm', 0.1]];
   fields($('advFields'), defs, adv, k => k in S.adv, (k, v) => { S.adv[k] = v; if (k === 'nozzle') delete S.over.sprueD; schedule(k === 'zp' || k === 'shrink' ? 1 : 2); });
 }
 const effMode = () => S.mode || C.MACHINES[S.mach].mode;
@@ -288,7 +291,7 @@ function rebuild() {
     const mask0 = C.coreMask(mesh0, cores0, coreOn);
     if (lvl <= 0) zpAuto = C.autoParting(oriented, td0, mask0).zp;
     const bb = oriented.boundingBox();
-    const adv = { zp: zpAuto, wall: mat.wall, roof: mat.roof, shrink: C.PLASTICS[S.plastic], ventD: mat.vent, nozzle: mach.nozzle, seatD: mach.seatD, seatAngle: mach.seatAngle, coreHead: 12, coreGrip: 10, coreClr: mat.pinClear, ...S.adv };
+    const adv = { zp: zpAuto, wall: mat.wall, roof: mat.roof, shrink: C.PLASTICS[S.plastic], ventD: mat.vent, nozzle: mach.nozzle, seatD: mach.seatD, seatAngle: mach.seatAngle, coreHead: 12, coreGrip: 10, coreClr: mat.pinClear, ventHoleD: S.mat === 'alu' ? 0.5 : 0.8, ...S.adv };
     adv.zp = Math.min(bb.max[2], Math.max(bb.min[2], adv.zp));
     // draft
     const pre = C.classify(td0, adv.zp, mat.recDraft, mask0), tot = pre.area.reduce((a, b) => a + b, 0);
@@ -306,7 +309,7 @@ function rebuild() {
     const eff = { ...autoF, ...S.over }; if (mode === 'vice') eff.gateType = 'side';
     if (res) { res.A.delete(); res.B.delete(); }
     const bolts = S.bolts ?? (S.mat === 'alu');
-    res = C.buildMould(M, part, partMesh, { ...eff, zp, mode, mat: S.mat, wall: adv.wall, roof: adv.roof, vents: S.vents, ventD: adv.ventD, bolts, pry: S.pry, pinClear: mat.pinClear, seat: adv.seatD > 0 ? 'cone' : 'flat', seatD: adv.seatD, seatAngle: adv.seatAngle, cores: coresF, coreHead: adv.coreHead, coreGrip: adv.coreGrip, coreClr: adv.coreClr });
+    res = C.buildMould(M, part, partMesh, { ...eff, zp, mode, mat: S.mat, wall: adv.wall, roof: adv.roof, vents: S.vents, ventD: adv.ventD, bolts, pry: S.pry, pinClear: mat.pinClear, seat: adv.seatD > 0 ? 'cone' : 'flat', seatD: adv.seatD, seatAngle: adv.seatAngle, cores: coresF, coreHead: adv.coreHead, coreGrip: adv.coreGrip, coreClr: adv.coreClr, ventAt: S.ventAt, ventHoleD: adv.ventHoleD });
     res.post = post; res.tot = tot; res.zp = zp; res.eff = eff; res.mode = mode; res.coresF = coresF;
     if (S.over.gateAt && res.info.gateDir) eff.angle = Math.round((Math.atan2(res.info.gateDir[1], res.info.gateDir[0]) / Math.PI * 180 + 360) % 360);
     $('bolts').checked = bolts;
@@ -411,7 +414,7 @@ function runFill() {
   setTimeout(() => {
     try {
       const chan = r.chanMesh ? new M.Manifold(new M.Mesh({ numProp: 3, vertProperties: r.chanMesh.vert, triVerts: r.chanMesh.tri })) : null;
-      r.fill = F.simulate(M, part, chan, { gate: r.info.sprueTop, zp: r.zp, plastic: S.plastic, machine: S.mach, nearInsert: p => C.inCores(r.coresF || [], p, 3) });
+      r.fill = F.simulate(M, part, chan, { gate: r.info.sprueTop, zp: r.zp, plastic: S.plastic, machine: S.mach, nearInsert: p => C.inCores(r.coresF || [], p, 3) || (r.info.ventHoles || []).some(v => Math.hypot(v.p[0] - p[0], v.p[1] - p[1], v.p[2] - p[2]) < 2.5) });
       if (chan) chan.delete();
     } catch (e) { console.error(e); r.fill = { error: e.message }; }
     r.fillBusy = false; $('busy').hidden = true; if (r === res) { fillReport(); if (S.show === 'fill') draw(); }
@@ -425,15 +428,24 @@ function fillReport() {
   el.className = 'msg ' + (ok ? 'ok' : tight ? 'warn' : 'bad');
   const parts = [`<b>${verdict}.</b> Longest flow ${f.flowLen.toFixed(0)} mm through walls down to ${f.tmin.toFixed(1)} mm (flow to thickness ${f.ratio.toFixed(0)}; about ${f.limit.toFixed(0)} is the limit for ${S.plastic} on this press).`];
   if (!tight) parts.push('Move the gate nearer the far end, thicken thin walls, or use the HoliPress for its higher pressure.');
+  if (!ok && (res.eff.gates || 1) === 1 && res.eff.gateType !== 'direct') parts.push('<button class="btn" data-act="two" style="margin:6px 0">Try two gates</button>');
   if (f.thinPct > 1) parts.push(`${f.thinPct.toFixed(0)}% of the part is under 1 mm thick and may not fill.`);
-  if (trapped.length) parts.push(`<span style="color:var(--bad)">${trapped.length} spot${trapped.length > 1 ? 's' : ''} may trap air</span> (red dots) away from the split line: add a vent there or move the gate so they fill earlier.`);
+  if (trapped.length) parts.push(`<span style="color:var(--bad)">${trapped.length} spot${trapped.length > 1 ? 's' : ''} may trap air</span> (red dots) away from the split line. <button class="btn pri" data-act="vent" style="margin:6px 0">Add vent holes at the red dots</button>`);
   else parts.push('Last spots to fill are on the split line or by an insert, where air can get out.');
   if (f.weld.length > 20) parts.push('Orange marks show weld lines, where two flow fronts meet; these are weaker.');
   if (f.unreached > 0.5) parts.push(`${f.unreached.toFixed(0)}% of the part is not connected to the gate.`);
+  const vh = res.info.ventHoles || [];
+  if (vh.length) parts.push(`<br>${vh.length} vent hole${vh.length > 1 ? 's' : ''} (Ø${(S.adv.ventHoleD ?? (S.mat === 'alu' ? 0.5 : 0.8))} mm) run from the last-to-fill spots straight out of the mould; trim the small nubs after moulding. <button class="btn" data-act="unvent" style="margin:6px 0">Remove vent holes</button>`);
   parts.push('<span class="meta">Simplified preview: a guide for gate and vent placement, not a full flow simulation.</span>');
   el.innerHTML = parts.join(' ');
   $('fpct').dataset.v = verdict;
 }
+$('fillMsg').addEventListener('click', e => {
+  const b = e.target.closest('button[data-act]'); if (!b || !res?.fill) return;
+  if (b.dataset.act === 'vent') { S.ventAt = [...S.ventAt, ...res.fill.traps.filter(t => !t.vented).map(t => t.p)]; schedule(3); }
+  if (b.dataset.act === 'unvent') { S.ventAt = []; schedule(3); }
+  if (b.dataset.act === 'two') { S.over.gates = 2; S.ventAt = []; schedule(3); }
+});
 function drawFill() {
   if (!res.fill) { runFill(); $('key').innerHTML = ''; return; }
   const f = res.fill; if (f.error) return;
@@ -474,7 +486,7 @@ renderer.domElement.addEventListener('pointerup', ev => {
   const p = objs.part.worldToLocal(hit.point.clone());
   if (res.eff.gateType === 'direct') { S.over.directX = +p.x.toFixed(1); S.over.directY = +p.y.toFixed(1); }
   else { S.over.gateAt = [+p.x.toFixed(2), +p.y.toFixed(2)]; delete S.over.angle; }
-  endPick(); S.show = 'mould'; syncSegs(); schedule(3);
+  S.ventAt = []; endPick(); S.show = 'mould'; syncSegs(); schedule(3);
 }, true);
 function endPick() { S.picking = false; $('pick').classList.remove('on'); $('pick').textContent = 'Place gate'; $('pick').classList.add('pri'); $('hint').hidden = true; }
 

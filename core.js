@@ -159,12 +159,13 @@ export function zHits(mesh, x, y) {
   hits.sort((p, q) => q - p); const u = []; for (const h of hits) if (!u.length || Math.abs(u[u.length - 1] - h) > 1e-4) u.push(h);
   return u; // top to bottom
 }
+export function insideMesh(mesh, p) { let n = 0; for (const z of zHits(mesh, p[0], p[1])) if (z > p[2]) n++; return n % 2 === 1; }
 export function thicknessAt(mesh, x, y) { const h = zHits(mesh, x, y); return h.length >= 2 ? { top: h[0], t: h[0] - h[1] } : null; }
 
 // support point of section polygons in direction (dx,dy)
 // gate spot facing a direction: on the outer edge whose wall faces that way, nearest the middle of the part,
 // and reachable straight from outside; falls back to the furthest point
-function support(polys, dx, dy, ok) {
+function support(polys, dx, dy, ok, o0 = 0) {
   let best = null, off = Infinity;
   const reach = q => { const st = [q[0] + dx * 0.3, q[1] + dy * 0.3], far = [q[0] + dx * 1000, q[1] + dy * 1000]; return !polys.some(p => p.some((a, i) => segX(st, far, a, p[(i + 1) % p.length]))); };
   for (const p of polys) {
@@ -173,10 +174,10 @@ function support(polys, dx, dy, ok) {
       const a = p[i], b = p[(i + 1) % p.length], ex = b[0] - a[0], ey = b[1] - a[1], L = Math.hypot(ex, ey); if (L < 1e-6) continue;
       if ((ey * dx - ex * dy) / L < 0.9) continue; // wall must face the feed direction
       // point on this edge closest to the line through the part centre along the feed direction
-      const pa = a[0] * -dy + a[1] * dx, pb = b[0] * -dy + b[1] * dx, t0 = Math.abs(pb - pa) < 1e-9 ? 0.5 : Math.max(0, Math.min(1, -pa / (pb - pa)));
+      const pa = a[0] * -dy + a[1] * dx, pb = b[0] * -dy + b[1] * dx, t0 = Math.abs(pb - pa) < 1e-9 ? 0.5 : Math.max(0, Math.min(1, (o0 - pa) / (pb - pa)));
       const ts = [t0]; if (ok) for (let n = 1; n <= 40; n++) { const u = n * 0.5 / L; if (t0 + u <= 1) ts.push(t0 + u); if (t0 - u >= 0) ts.push(t0 - u); }
       for (const t of ts) {
-        const q = [a[0] + ex * t, a[1] + ey * t], o = Math.abs(q[0] * -dy + q[1] * dx);
+        const q = [a[0] + ex * t, a[1] + ey * t], o = Math.abs(q[0] * -dy + q[1] * dx - o0);
         if (o >= off - 1e-6) continue;
         if (reach(q) && (!ok || ok(q))) { off = o; best = q; break; }
       }
@@ -271,8 +272,21 @@ export function buildMould(M, part, mesh, o) {
       const gx = gateDir[0], gy = gateDir[1], clearOf = q => ![-1, 0, 1].some(k => inCores(cores, [q[0] - gx * 1.5 - gy * k * 3, q[1] - gy * 1.5 + gx * k * 3, zp], 2.5));
       gateP = support(polys, gx, gy, cores.length ? clearOf : null) || support(polys, gx, gy) || [0, 0];
     }
-    const land = 1.5, sx = gateP[0] + gateDir[0] * (land + o.runnerLen), sy = gateP[1] + gateDir[1] * (land + o.runnerLen);
-    info.sprue = { x: sx, y: sy }; if (o.mode === 'stacked') grow(sx, sy, sprueR0 + 3);
+    let gates = [gateP];
+    if (o.gates === 2) {
+      // two gates on the same wall, either side of the middle, fed from one sprue on the centre line
+      const gx = gateDir[0], gy = gateDir[1]; let tl = Infinity, th = -Infinity;
+      for (const p of polys) for (const q of p) { const t = q[0] * -gy + q[1] * gx; tl = Math.min(tl, t); th = Math.max(th, t); }
+      const spread = o.gateSpread > 0 ? o.gateSpread : +((th - tl) / 4).toFixed(1); info.gateSpread = spread;
+      const ok = cores.length ? q => ![-1, 0, 1].some(k => inCores(cores, [q[0] - gx * 1.5 - gy * k * 3, q[1] - gy * 1.5 + gx * k * 3, zp], 2.5)) : null;
+      const g1 = support(polys, gx, gy, ok, spread), g2 = support(polys, gx, gy, ok, -spread);
+      if (g1 && g2 && Math.hypot(g1[0] - g2[0], g1[1] - g2[1]) > 4) { gates = [g1, g2]; gateP = g1; }
+      else info.warnings.push('No room for a second gate on that side; using one gate.');
+    }
+    const land = 1.5, wall = Math.max(...gates.map(g => g[0] * gateDir[0] + g[1] * gateDir[1]));
+    const sx = gates.length > 1 ? gateDir[0] * (wall + land + o.runnerLen) : gateP[0] + gateDir[0] * (land + o.runnerLen);
+    const sy = gates.length > 1 ? gateDir[1] * (wall + land + o.runnerLen) : gateP[1] + gateDir[1] * (land + o.runnerLen);
+    info.sprue = { x: sx, y: sy }; info.gates = gates; if (o.mode === 'stacked') grow(sx, sy, sprueR0 + 3);
   }
   // core insert heads need room around them
   let zLo = Math.min(b.min[2], zp) - o.roof, zHi = Math.max(b.max[2], zp) + o.roof;
@@ -289,14 +303,24 @@ export function buildMould(M, part, mesh, o) {
     ch.push(cyl(L, sprueR0 + L * taper, sprueR0).translate([d.x, d.y, z0]));
     info.sprueTop = [d.x, d.y, Z1]; info.feedLen = L;
   } else {
-    const land = 1.5, gx = gateP[0], gy = gateP[1], ux = gateDir[0], uy = gateDir[1];
-    const L0 = [gx + ux * land, gy + uy * land];
+    const land = 1.5, ux = gateDir[0], uy = gateDir[1], two = info.gates.length > 1;
     // gate: rectangular land from runner end into the cavity
-    const gl = land + 1.2, gate = K(Manifold.cube([gl, o.gateW, o.gateT])).translate([-1.2, -o.gateW / 2, 0]);
-    ch.push(K(gate.rotate([0, 0, Math.atan2(uy, ux) / D2R])).translate([gx, gy, gz0]));
+    const gl = land + 1.2, gate = K(K(Manifold.cube([gl, o.gateW, o.gateT])).translate([-1.2, -o.gateW / 2, 0]).rotate([0, 0, Math.atan2(uy, ux) / D2R]));
+    for (const g of info.gates) ch.push(K(gate.translate([g[0], g[1], gz0])));
+    // with two gates the runner splits at the sprue end: a cross runner, then a short leg to each gate
+    const S0 = [info.sprue.x, info.sprue.y];
+    let L0 = [gateP[0] + ux * land, gateP[1] + uy * land];
+    info.feedSegs = [];
+    if (two) {
+      L0 = S0;
+      for (const g of info.gates) { const Lg = [g[0] + ux * land, g[1] + uy * land], d = (S0[0] - Lg[0]) * ux + (S0[1] - Lg[1]) * uy, C1 = [Lg[0] + ux * d, Lg[1] + uy * d];
+        ch.push(seg([S0[0], S0[1], zp], [C1[0], C1[1], zp], rr, rr)); ch.push(K(Manifold.sphere(rr, 24)).translate([C1[0], C1[1], zp]));
+        if (d > 0.05) ch.push(seg([C1[0], C1[1], zp], [Lg[0], Lg[1], zp], rr, rr)); info.feedSegs.push([S0, C1], [C1, Lg]); }
+      ch.push(K(Manifold.sphere(rr, 24)).translate([S0[0], S0[1], zp]));
+    }
     if (o.mode === 'stacked') {
       const sx = info.sprue.x, sy = info.sprue.y;
-      ch.push(seg([L0[0], L0[1], zp], [sx, sy, zp], rr, rr));
+      if (!two) ch.push(seg([L0[0], L0[1], zp], [sx, sy, zp], rr, rr));
       ch.push(K(Manifold.sphere(rr, 32)).translate([sx, sy, zp]));
       const well = 3, zA = Z1 + 0.1, L = zA - (zp - well);
       ch.push(cyl(L, sprueR0 + L * taper, sprueR0).translate([sx, sy, zp - well]));
@@ -330,7 +354,8 @@ export function buildMould(M, part, mesh, o) {
   const clear = (x, y, r) => {
     if (x + r > ext[0] - 2 && x - r < ext[2] + 2 && y + r > ext[1] - 2 && y - r < ext[3] + 2) return false;
     if (info.sprue && o.mode === 'stacked') { const L = [gateP[0], gateP[1]], S = [info.sprue.x, info.sprue.y]; if (distSeg([x, y], L, S) < r + rr + 3) return false; }
-    if (o.mode === 'vice' && gateP) { const S = info.sprueTop; if (distSeg([x, y], [gateP[0], gateP[1]], [S[0], S[1]]) < r + rr + 3) return false; }
+    if (o.mode === 'vice' && gateP) { const S = info.sprueTop; if (distSeg([x, y], [info.sprue.x, info.sprue.y], [S[0], S[1]]) < r + rr + 3 || distSeg([x, y], [gateP[0], gateP[1]], [info.sprue.x, info.sprue.y]) < r + rr + 3) return false; }
+    for (const [a2, b2] of info.feedSegs || []) if (distSeg([x, y], a2, b2) < r + rr + 3) return false;
     if (gateP && o.vents) for (const k of [1, 2, 3]) { const a = Math.atan2(gateDir[1], gateDir[0]) + k * Math.PI / 2, p = support(polys, Math.cos(a), Math.sin(a)); if (p && distSeg([x, y], p, [p[0] + Math.cos(a) * 500, p[1] + Math.sin(a) * 500]) < r + 4) return false; }
     for (const c of cores) { if (Math.abs(c.d[2]) > 0.5) continue; const a = c.axisPt, w = c.hs / 2 + r + 3;
       if (Math.abs(c.d[0]) > 0.5) { if (Math.abs(y - a[1]) < w && (c.d[0] > 0 ? x > a[0] : x < a[0])) return false; }
@@ -388,8 +413,27 @@ export function buildMould(M, part, mesh, o) {
   }
   const A0 = K(Manifold.cube([X1 - X0, Y1 - Y0, Z1 - zp])).translate([X0, Y0, zp]);
   const B0 = K(Manifold.cube([X1 - X0, Y1 - Y0, zp - Z0])).translate([X0, Y0, Z0]);
-  const cutA = [part, ...corePockets, ...(chan ? [chan] : []), ...bolts, ...pry, ...(mat.pins === 'printed' ? pinsA : pinsA)];
-  const cutB = [part, ...corePockets, ...(chan ? [chan] : []), ...vents, ...bolts, ...pry, ...(mat.pins === 'printed' ? [] : pinsB)];
+  const ventHoles = [];
+  for (const vp of o.ventAt || []) {
+    const r0 = (o.ventHoleD || 0.8) / 2; let best = null;
+    for (const d of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+      const face = d[0] > 0 ? X1 : d[0] < 0 ? -X0 : d[1] > 0 ? Y1 : d[1] < 0 ? -Y0 : d[2] > 0 ? Z1 : -Z0;
+      const len = face - (vp[0] * d[0] + vp[1] * d[1] + vp[2] * d[2]); if (len <= 0) continue;
+      // must leave the part within 2 mm and never re-enter it, an insert or the feed
+      let out = -1, bad = false;
+      for (let t = 0.25; t < len; t += 0.4) { const q = [vp[0] + d[0] * t, vp[1] + d[1] * t, vp[2] + d[2] * t], inP = insideMesh(mesh, q);
+        if (out < 0) { if (!inP) out = t; else if (t > 2) { bad = true; break; } } else if (inP || inCores(cores, q, 0.6)) { bad = true; break; } }
+      if (bad || out < 0) continue;
+      if (!best || len < best.len) best = { d, len };
+    }
+    if (!best) { info.warnings.push('No straight path out for one vent hole; vent that spot by hand.'); continue; }
+    const { d, len } = best, c = K(Manifold.cylinder(len + 1.5, r0, r0, 16));
+    const rot = d[2] > 0.5 ? [0, 0, 0] : d[2] < -0.5 ? [180, 0, 0] : d[0] > 0.5 ? [0, 90, 0] : d[0] < -0.5 ? [0, -90, 0] : d[1] > 0.5 ? [-90, 0, 0] : [90, 0, 0];
+    ventHoles.push(K(K(c.rotate(rot)).translate([vp[0] - d[0] * 0.3, vp[1] - d[1] * 0.3, vp[2] - d[2] * 0.3])));
+    (info.ventHoles = info.ventHoles || []).push({ p: vp, d, len });
+  }
+  const cutA = [part, ...corePockets, ...ventHoles, ...(chan ? [chan] : []), ...bolts, ...pry, ...(mat.pins === 'printed' ? pinsA : pinsA)];
+  const cutB = [part, ...corePockets, ...ventHoles, ...(chan ? [chan] : []), ...vents, ...bolts, ...pry, ...(mat.pins === 'printed' ? [] : pinsB)];
   let A = A0.subtract(K(Manifold.union(cutA)));
   let B = B0.subtract(K(Manifold.union(cutB)));
   if (mat.pins === 'printed' && pinsB.length) { const t = B; B = B.add(K(Manifold.union(pinsB))); t.delete(); }
