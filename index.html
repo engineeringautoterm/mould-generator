@@ -132,7 +132,7 @@ summary{cursor:pointer;color:var(--acc);font-size:14px;padding:4px 0}
       <details><summary>More settings</summary>
         <div id="advFields" style="margin-top:6px"></div>
         <label class="chk"><input type="checkbox" id="vents" checked>Vents on the parting face</label>
-        <label class="chk"><input type="checkbox" id="slots" checked>Clamping screw slots on the sides (M5)</label>
+        <label class="chk"><input type="checkbox" id="slots" checked>Clamping screw slots on the sides (M5 bolt + nut, sunk in)</label>
         <label class="chk"><input type="checkbox" id="bolts">Bolt holes (M5)</label>
         <label class="chk"><input type="checkbox" id="pry" checked>Pry slots at two corners</label>
         <p class="meta" id="machNote"></p>
@@ -409,7 +409,7 @@ function report(pre, post, tot, deg, draftFail, eff, mode, mach, mat) {
   $('shotBar').style.width = Math.min(100, frac * 100) + '%'; $('shotBar').style.background = frac > 1 ? css('--bad') : frac > 0.85 ? css('--warn') : '';
   $('shotMeta').textContent = `Part ${(i.partVol / 1000).toFixed(1)} + feed ${(i.feedVol / 1000).toFixed(1)} cm³ · about ${g.toFixed(0)} g ${S.plastic} · ${Math.round(frac * 100)}% of ${mach.shot} cm³`;
   const p = i.press; $('block').textContent = `${Math.round(p.w)} × ${Math.round(p.d)} × ${Math.round(p.h)}`;
-  $('blockMeta').textContent = `mm, W × D × H as it sits under the nozzle · ${mode === 'three' ? '3-part: base + 2 side halves' : mode === 'vice' ? 'sprue on split line' : 'sprue through top'} · ${i.pins} ${mat.pins === 'dowel' ? 'Ø6 dowel holes' : 'printed pins'}${i.bolts ? ` · ${i.bolts} bolt holes` : ''}${i.cores ? ` · ${i.cores} inserts` : ''}${i.slots ? ` · ${i.slots} clamp slots` : ''}`;
+  $('blockMeta').textContent = `mm, W × D × H as it sits under the nozzle · ${mode === 'three' ? '3-part: base + 2 side halves' : mode === 'vice' ? 'sprue on split line' : 'sprue through top'} · ${i.pins} ${mat.pins === 'dowel' ? 'Ø6 dowel holes' : 'printed pins'}${i.bolts ? ` · ${i.bolts} bolt holes` : ''}${i.cores ? ` · ${i.cores} inserts` : ''}${i.slots ? ` · ${i.slots} clamp slots (M5×${i.slotBolt.L} + nut)` : ''}`;
   const issues = mach.fit(p); if (frac > 1) issues.unshift(`Shot is over the ${mach.shot} cm³ the press can inject`);
   $('fit').textContent = issues.length ? 'No' : 'Yes'; $('fit').style.color = issues.length ? css('--bad') : css('--ok');
   $('fitMeta').textContent = issues.length ? issues.join('. ') : `${mach.name}: ${mach.note.split('.')[0]}.`;

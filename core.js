@@ -433,20 +433,21 @@ export function buildMould(M, part, mesh, o) {
     ventHoles.push(K(K(c.rotate(rot)).translate([vp[0] - d[0] * 0.3, vp[1] - d[1] * 0.3, vp[2] - d[2] * 0.3])));
     (info.ventHoles = info.ventHoles || []).push({ p: vp, d, len });
   }
-  // ---- clamping screw slots: U-slots open to the long sides, through both halves along the opening direction ----
+  // ---- clamping screw slots: U-slots open to the long sides, through both halves; bolt head and nut sit in pockets inside the block ----
   const slots = [];
   if (o.slots) {
-    const r5 = 2.75, inset = Math.min(7, m - r5 - 3.2);
+    const r5 = CLAMP_BOLT.r, rh = CLAMP_BOLT.headD / 2 + 0.5, inset = Math.min(7, m - rh - 2), bolt = pickClampBolt(Z1 - Z0);
     if (inset < r5 + 1.5) info.warnings.push('Side wall too thin for clamping screw slots; increase it to 12 mm or more.');
+    else if (!bolt) info.warnings.push('Mould too thin for an M5 clamping bolt with nut.');
     else {
       const longX = (X1 - X0) >= (Y1 - Y0), faces = longX ? [[0, -1], [0, 1]] : [[-1, 0], [1, 0]];
       const feedSegs = [...(info.feedSegs || [])]; if (gateP && info.sprue) feedSegs.push([gateP, [info.sprue.x, info.sprue.y]]); if (info.sprueTop && gateP) feedSegs.push([[info.sprue?.x ?? gateP[0], info.sprue?.y ?? gateP[1]], [info.sprueTop[0], info.sprueTop[1]]]); if (info.direct) feedSegs.push([[info.direct.x, info.direct.y], [info.direct.x, info.direct.y]]);
       const okSlot = (x, y) => {
-        if (x + r5 > ext[0] - 3 && x - r5 < ext[2] + 3 && y + r5 > ext[1] - 3 && y - r5 < ext[3] + 3) return false;
-        if (pinPos.some(([px, py]) => Math.hypot(px - x, py - y) < pinR + r5 + 2.5)) return false;
-        if (boltPos.some(([px, py]) => Math.hypot(px - x, py - y) < r5 * 2 + 3)) return false;
-        if (feedSegs.some(([a2, b2]) => distSeg([x, y], a2, b2) < rr + r5 + 2.5)) return false;
-        for (const c of cores) { if (Math.abs(c.d[2]) > 0.5) continue; const px = -c.d[1], py = c.d[0], lat = Math.abs((x - c.axisPt[0]) * px + (y - c.axisPt[1]) * py), along = (x - c.axisPt[0]) * c.d[0] + (y - c.axisPt[1]) * c.d[1]; if (along > 0 && lat < c.hs / 2 + r5 + 2) return false; }
+        if (x + rh > ext[0] - 2 && x - rh < ext[2] + 2 && y + rh > ext[1] - 2 && y - rh < ext[3] + 2) return false;
+        if (pinPos.some(([px, py]) => Math.hypot(px - x, py - y) < pinR + rh + 2)) return false;
+        if (boltPos.some(([px, py]) => Math.hypot(px - x, py - y) < r5 + rh + 3)) return false;
+        if (feedSegs.some(([a2, b2]) => distSeg([x, y], a2, b2) < rr + rh + 2)) return false;
+        for (const c of cores) { if (Math.abs(c.d[2]) > 0.5) continue; const px = -c.d[1], py = c.d[0], lat = Math.abs((x - c.axisPt[0]) * px + (y - c.axisPt[1]) * py), along = (x - c.axisPt[0]) * c.d[0] + (y - c.axisPt[1]) * c.d[1]; if (along > 0 && lat < c.hs / 2 + rh + 2) return false; }
         return true;
       };
       for (const [fx, fy] of faces) {
@@ -454,13 +455,15 @@ export function buildMould(M, part, mesh, o) {
         for (const t of [0.25, 0.75, 0.15, 0.85, 0.35, 0.65, 0.5]) {
           if (n >= 2) break;
           const x = fx ? (fx < 0 ? X0 + inset : X1 - inset) : X0 + (X1 - X0) * t, y = fy ? (fy < 0 ? Y0 + inset : Y1 - inset) : Y0 + (Y1 - Y0) * t;
-          if (!okSlot(x, y) || used.some(u => Math.hypot(u[0] - x, u[1] - y) < 15)) continue;
+          if (!okSlot(x, y) || used.some(u => Math.hypot(u[0] - x, u[1] - y) < 18)) continue;
           used.push([x, y]); n++;
-          const L = inset + 1, bw = fx ? [L, 2 * r5] : [2 * r5, L], bx = fx ? (fx < 0 ? X0 - 1 : x) : x - r5, by = fy ? (fy < 0 ? Y0 - 1 : y) : y - r5;
-          slots.push(K(Manifold.union([cyl(Z1 - Z0 + 2, r5).translate([x, y, Z0 - 1]), K(Manifold.cube([bw[0], bw[1], Z1 - Z0 + 2])).translate([bx, by, Z0 - 1])])));
+          // local slot opens toward +Y; turn it to face the side it opens to
+          const yaw = fy > 0 ? 0 : fy < 0 ? 180 : fx > 0 ? -90 : 90;
+          slots.push(K(K(clampSlot(M, Z1 - Z0, bolt, inset + 1).rotate([0, 0, yaw])).translate([x, y, Z0])));
         }
       }
       if (!slots.length) info.warnings.push('No clear spot for clamping screw slots on the long sides.');
+      else info.slotBolt = bolt;
     }
   }
   info.slots = slots.length;
@@ -559,6 +562,26 @@ export function findCores(M, part, names = ['+X', '−X', '+Y', '−Y']) {
 }
 // insert head: a square key inside the pocket, a narrower neck through a lip at the mould face, and a wide grip
 // outside. Closed, the lip traps the key, so injection pressure can't push the insert out and it can't turn.
+// ---- M5 clamping bolt slot: U-slot open to one side, socket-head pocket at the top, hex-nut pocket at the bottom ----
+// Built in a local frame: bolt axis along +Z from 0 to H, slot opening toward +Y (openLen past the centre).
+export const CLAMP_BOLT = { d: 5, r: 2.75, headD: 8.5, headH: 5, nutAF: 8, nutT: 4, clr: 0.25 };
+const BOLT_L = [12, 16, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 90, 100, 110, 120, 130, 140, 150];
+export function pickClampBolt(H) {
+  const b = CLAMP_BOLT, hd = b.headH + 0.5;
+  const L = BOLT_L.filter(l => l <= H - hd - 0.5 && H - hd - l + b.nutT + 0.5 <= Math.max(b.nutT + 1, H * 0.45)).pop();
+  if (!L) return null;
+  return { L, hd, nd: H - hd - L + b.nutT + 0.5 };
+}
+export function clampSlot(M, H, bolt, openLen) {
+  const { Manifold } = M, b = CLAMP_BOLT, r = b.r, rh = b.headD / 2 + b.clr * 2, w = b.nutAF + b.clr, cr = b.nutAF / Math.sqrt(3) + b.clr;
+  const seg = (z0, z1, rad) => Manifold.union([Manifold.cylinder(z1 - z0, rad, rad, 40).translate([0, 0, z0]), Manifold.cube([2 * rad, openLen + 1, z1 - z0]).translate([-rad, 0, z0])]);
+  return Manifold.union([
+    seg(-1, H + 1, r),
+    seg(H - bolt.hd, H + 1, rh),
+    Manifold.cube([w, openLen + 1 + cr, bolt.nd + 1]).translate([-w / 2, -cr, -1]),
+  ]);
+}
+
 export function insertHead(M, c, hz, tf, P, grip, clr) {
   const { Manifold } = M, hs = c.hs, ns = Math.min(hs - 3, Math.max(c.size + 2, hs * 0.55)), lip = Math.min(3, Math.max(1.5, P * 0.4)), kt = tf - lip, all = [];
   const box = (w, z0, z1) => { const b = Manifold.cube([w, w, z1 - z0]), t = b.translate([c.cx - w / 2, c.cy - w / 2, z0]); b.delete(); all.push(t); return t; };

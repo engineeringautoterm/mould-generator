@@ -177,20 +177,23 @@ export function buildMould3(M, part, mesh, o) {
     }
   }
   info.basePins = basePins.length; info.sidePins = o.fixed ? o.fixed.side.length : 0;
-  // ---- clamping screw slots across both side halves (along the vice direction), open at front and back ----
+  // ---- clamping screw slots across both side halves (along the vice direction), open at front and back; head and nut pockets inside the block ----
   const slots = [];
   if (o.slots) {
-    const r5 = 2.75, inset = Math.min(7, m - 4), zMid = (zb + railH + Z1) / 2;
-    if (inset >= r5 + 1.5) for (const fy of [-1, 1]) {
+    const r5 = C.CLAMP_BOLT.r, rh = C.CLAMP_BOLT.headD / 2 + 0.5, inset = Math.min(7, m - rh - 2), zMid = (zb + railH + Z1) / 2, bolt = C.pickClampBolt(X1 - X0);
+    if (!bolt) info.warnings.push('Mould too narrow for an M5 clamping bolt with nut.');
+    else if (inset >= r5 + 1.5) for (const fy of [-1, 1]) {
       const y = fy < 0 ? Y0 + inset : Y1 - inset;
       // pick a height clear of the pins across the split and the part
-      const zs = [zMid, zMid - 6, zMid + 6, zb + railH + r5 + 2, Z1 - r5 - 2].filter(z => z - r5 > zb + railH + 1 && z + r5 < Z1 - 1 && !pinSpots.some(([py, pz]) => Math.hypot(py - y, pz - z) < pinR + r5 + 2.5) && !(y + r5 > b.min[1] - 3 && y - r5 < b.max[1] + 3));
-      if (!zs.length) continue; const z = zs[0], L = inset + 1;
-      const c = K(K(Manifold.cylinder(X1 - X0 + 2, r5, r5, 32).rotate([0, 90, 0])).translate([X0 - 1, y, z]));
-      const bx = K(K(Manifold.cube([X1 - X0 + 2, L, 2 * r5])).translate([X0 - 1, fy < 0 ? Y0 - 1 : y, z - r5]));
-      slots.push(K(Manifold.union([c, bx])));
+      const zs = [zMid, zMid - 6, zMid + 6, zb + railH + rh + 1, Z1 - rh - 1].filter(z => z - rh > zb + railH + 0.5 && z + rh < Z1 - 1 && !pinSpots.some(([py, pz]) => Math.hypot(py - y, pz - z) < pinR + r5 + 2.5) && !(y + rh > b.min[1] - 2 && y - rh < b.max[1] + 2));
+      if (!zs.length) continue; const z = zs[0];
+      // local: bolt along +Z, opening +Y  →  bolt along +X, opening toward the face
+      let s3 = K(C.clampSlot(M, X1 - X0, bolt, inset + 1));
+      if (fy < 0) s3 = K(s3.rotate([0, 0, 180]));
+      slots.push(K(K(s3.rotate([0, 90, 0])).translate([X0, y, z])));
     }
     if (!slots.length) info.warnings.push('No clear spot for clamping screw slots; increase the side wall.');
+    else info.slotBolt = bolt;
   }
   info.slots = slots.length;
   // ---- pieces ----
