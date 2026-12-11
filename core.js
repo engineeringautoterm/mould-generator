@@ -395,10 +395,11 @@ export function buildMould(M, part, mesh, o) {
     const inv = c.rot.map(v => -v), cs = K(new M.CrossSection([c.poly]));
     const hz = tf - P, grip = o.coreGrip ?? 10, clr = o.coreClr ?? 0.15;
     const shank = K(K(cs.extrude(hz - c.zIn + 0.02)).translate([0, 0, c.zIn - 0.01]));
-    const head = K(K(Manifold.cube([c.hs, c.hs, P + grip])).translate([c.cx - c.hs / 2, c.cy - c.hs / 2, hz]));
+    const ih = insertHead(M, c, hz, tf, P, grip, clr), head = K(ih.head); K(ih.pocket);
+    if (!ih.locked) info.warnings.push(`Insert ${c.name}: no room for its locking lip; it is held by the clamped halves only.`);
     const solidR = K(Manifold.union([shank, head]));
     const off = K(cs.offset(clr, 'Round'));
-    const pk = K(Manifold.union([K(K(off.extrude(hz - c.top + 1.02)).translate([0, 0, c.top - 1])), K(K(Manifold.cube([c.hs + 2 * clr, c.hs + 2 * clr, P + grip + 1 + clr])).translate([c.cx - c.hs / 2 - clr, c.cy - c.hs / 2 - clr, hz - clr]))]));
+    const pk = K(Manifold.union([K(K(off.extrude(hz - c.top + 1.02)).translate([0, 0, c.top - 1])), ih.pocket]));
     const solid = K(K(solidR.rotate(inv)).subtract(part));
     let fin = solid; for (const q of coreSolids) fin = K(fin.subtract(q));
     coreSolids.push(fin); corePockets.push(K(solidR.rotate(inv)), K(pk.rotate(inv)));
@@ -432,11 +433,45 @@ export function buildMould(M, part, mesh, o) {
     ventHoles.push(K(K(c.rotate(rot)).translate([vp[0] - d[0] * 0.3, vp[1] - d[1] * 0.3, vp[2] - d[2] * 0.3])));
     (info.ventHoles = info.ventHoles || []).push({ p: vp, d, len });
   }
-  const cutA = [part, ...corePockets, ...ventHoles, ...(chan ? [chan] : []), ...bolts, ...pry, ...(mat.pins === 'printed' ? pinsA : pinsA)];
-  const cutB = [part, ...corePockets, ...ventHoles, ...(chan ? [chan] : []), ...vents, ...bolts, ...pry, ...(mat.pins === 'printed' ? [] : pinsB)];
+  // ---- clamping screw slots: U-slots open to the long sides, through both halves along the opening direction ----
+  const slots = [];
+  if (o.slots) {
+    const r5 = 2.75, inset = Math.min(7, m - r5 - 3.2);
+    if (inset < r5 + 1.5) info.warnings.push('Side wall too thin for clamping screw slots; increase it to 12 mm or more.');
+    else {
+      const longX = (X1 - X0) >= (Y1 - Y0), faces = longX ? [[0, -1], [0, 1]] : [[-1, 0], [1, 0]];
+      const feedSegs = [...(info.feedSegs || [])]; if (gateP && info.sprue) feedSegs.push([gateP, [info.sprue.x, info.sprue.y]]); if (info.sprueTop && gateP) feedSegs.push([[info.sprue?.x ?? gateP[0], info.sprue?.y ?? gateP[1]], [info.sprueTop[0], info.sprueTop[1]]]); if (info.direct) feedSegs.push([[info.direct.x, info.direct.y], [info.direct.x, info.direct.y]]);
+      const okSlot = (x, y) => {
+        if (x + r5 > ext[0] - 3 && x - r5 < ext[2] + 3 && y + r5 > ext[1] - 3 && y - r5 < ext[3] + 3) return false;
+        if (pinPos.some(([px, py]) => Math.hypot(px - x, py - y) < pinR + r5 + 2.5)) return false;
+        if (boltPos.some(([px, py]) => Math.hypot(px - x, py - y) < r5 * 2 + 3)) return false;
+        if (feedSegs.some(([a2, b2]) => distSeg([x, y], a2, b2) < rr + r5 + 2.5)) return false;
+        for (const c of cores) { if (Math.abs(c.d[2]) > 0.5) continue; const px = -c.d[1], py = c.d[0], lat = Math.abs((x - c.axisPt[0]) * px + (y - c.axisPt[1]) * py), along = (x - c.axisPt[0]) * c.d[0] + (y - c.axisPt[1]) * c.d[1]; if (along > 0 && lat < c.hs / 2 + r5 + 2) return false; }
+        return true;
+      };
+      for (const [fx, fy] of faces) {
+        let n = 0; const used = [];
+        for (const t of [0.25, 0.75, 0.15, 0.85, 0.35, 0.65, 0.5]) {
+          if (n >= 2) break;
+          const x = fx ? (fx < 0 ? X0 + inset : X1 - inset) : X0 + (X1 - X0) * t, y = fy ? (fy < 0 ? Y0 + inset : Y1 - inset) : Y0 + (Y1 - Y0) * t;
+          if (!okSlot(x, y) || used.some(u => Math.hypot(u[0] - x, u[1] - y) < 15)) continue;
+          used.push([x, y]); n++;
+          const L = inset + 1, bw = fx ? [L, 2 * r5] : [2 * r5, L], bx = fx ? (fx < 0 ? X0 - 1 : x) : x - r5, by = fy ? (fy < 0 ? Y0 - 1 : y) : y - r5;
+          slots.push(K(Manifold.union([cyl(Z1 - Z0 + 2, r5).translate([x, y, Z0 - 1]), K(Manifold.cube([bw[0], bw[1], Z1 - Z0 + 2])).translate([bx, by, Z0 - 1])])));
+        }
+      }
+      if (!slots.length) info.warnings.push('No clear spot for clamping screw slots on the long sides.');
+    }
+  }
+  info.slots = slots.length;
+  const cutA = [part, ...corePockets, ...ventHoles, ...slots, ...(chan ? [chan] : []), ...bolts, ...pry, ...(mat.pins === 'printed' ? pinsA : pinsA)];
+  const cutB = [part, ...corePockets, ...ventHoles, ...slots, ...(chan ? [chan] : []), ...vents, ...bolts, ...pry, ...(mat.pins === 'printed' ? [] : pinsB)];
   let A = A0.subtract(K(Manifold.union(cutA)));
   let B = B0.subtract(K(Manifold.union(cutB)));
   if (mat.pins === 'printed' && pinsB.length) { const t = B; B = B.add(K(Manifold.union(pinsB))); t.delete(); }
+  // drop zero-volume slivers left where cut faces coincide
+  const clean = man => { const parts = man.decompose(), keepP = parts.filter(q => q.volume() > 1); if (keepP.length === parts.length) { parts.forEach(q => q.delete()); return man; } const r = Manifold.compose(keepP); parts.forEach(q => q.delete()); man.delete(); return r; };
+  A = clean(A); B = clean(B);
   const feedVol = chan ? (() => { const c = chan.subtract(part), v = c.volume(); c.delete(); return v; })() : 0;
   info.block = { x0: X0, y0: Y0, z0: Z0, x1: X1, y1: Y1, z1: Z1, w: X1 - X0, d: Y1 - Y0, h: Z1 - Z0 };
   info.partVol = part.volume(); info.feedVol = feedVol; info.gateP = gateP; info.gateDir = gateDir; info.pins = pinPos.length; info.bolts = boltPos.length;
@@ -521,6 +556,17 @@ export function findCores(M, part, names = ['+X', '−X', '+Y', '−Y']) {
   }
   for (const c of out) if (c.zEnd === null && !c.paired) c.zIn = c.zOpen;
   return out;
+}
+// insert head: a square key inside the pocket, a narrower neck through a lip at the mould face, and a wide grip
+// outside. Closed, the lip traps the key, so injection pressure can't push the insert out and it can't turn.
+export function insertHead(M, c, hz, tf, P, grip, clr) {
+  const { Manifold } = M, hs = c.hs, ns = Math.min(hs - 3, Math.max(c.size + 2, hs * 0.55)), lip = Math.min(3, Math.max(1.5, P * 0.4)), kt = tf - lip, all = [];
+  const box = (w, z0, z1) => { const b = Manifold.cube([w, w, z1 - z0]), t = b.translate([c.cx - w / 2, c.cy - w / 2, z0]); b.delete(); all.push(t); return t; };
+  const locked = ns >= c.size + 1 && kt - hz >= 1.5;
+  const head = locked ? Manifold.union([box(hs, hz, kt), box(ns, kt - 0.01, tf + 0.5), box(hs, tf + 0.5, tf + grip)]) : Manifold.union([box(hs, hz, tf + grip)]);
+  const pocket = locked ? Manifold.union([box(hs + 2 * clr, hz - clr, kt + clr), box(ns + 2 * clr, kt - 0.01, tf + 1)]) : Manifold.union([box(hs + 2 * clr, hz - clr, tf + 1)]);
+  all.forEach(m => m.delete());
+  return { head, pocket, locked };
 }
 export function inCores(cores, p, m = 0) {
   for (const k of cores) { const q = rotPoint(k.rot, p); if (q[2] < k.zIn - m || q[2] > k.top + 50) continue; if (pip([q[0], q[1]], k.poly) || (m > 0 && polyDist([q[0], q[1]], k.poly) < m)) return true; }

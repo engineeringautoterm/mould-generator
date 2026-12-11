@@ -125,9 +125,9 @@ export function buildMould3(M, part, mesh, o) {
     const tf = faceT(c.d), wallAlong = tf - c.top; let P = Math.min(8, wallAlong - 4); if (P < 3) P = Math.max(1.5, wallAlong - 1.5);
     const inv = c.rot.map(v => -v), cs = K(new M.CrossSection([c.poly])), hz = tf - P, grip = o.coreGrip ?? 10, clr = o.coreClr ?? 0.15;
     const shank = K(K(cs.extrude(hz - c.zIn + 0.02)).translate([0, 0, c.zIn - 0.01]));
-    const head = K(K(Manifold.cube([c.hs, c.hs, P + grip])).translate([c.cx - c.hs / 2, c.cy - c.hs / 2, hz]));
+    const ih = C.insertHead(M, c, hz, tf, P, grip, clr), head = K(ih.head); K(ih.pocket);
     const solidR = K(Manifold.union([shank, head])), off = K(cs.offset(clr, 'Round'));
-    const pk = K(Manifold.union([K(K(off.extrude(hz - c.top + 1.02)).translate([0, 0, c.top - 1])), K(K(Manifold.cube([c.hs + 2 * clr, c.hs + 2 * clr, P + grip + 1 + clr])).translate([c.cx - c.hs / 2 - clr, c.cy - c.hs / 2 - clr, hz - clr]))]));
+    const pk = K(Manifold.union([K(K(off.extrude(hz - c.top + 1.02)).translate([0, 0, c.top - 1])), ih.pocket]));
     let fin = K(K(solidR.rotate(inv)).subtract(part)); for (const q of coreSolids) fin = K(fin.subtract(q));
     coreSolids.push(fin); corePockets.push(K(solidR.rotate(inv)), K(pk.rotate(inv)));
     coreOut.push({ name: c.name, d: c.d, rot: c.rot, mesh: C.meshOf(fin), vol: fin.volume(), hs: c.hs });
@@ -177,8 +177,24 @@ export function buildMould3(M, part, mesh, o) {
     }
   }
   info.basePins = basePins.length; info.sidePins = o.fixed ? o.fixed.side.length : 0;
+  // ---- clamping screw slots across both side halves (along the vice direction), open at front and back ----
+  const slots = [];
+  if (o.slots) {
+    const r5 = 2.75, inset = Math.min(7, m - 4), zMid = (zb + railH + Z1) / 2;
+    if (inset >= r5 + 1.5) for (const fy of [-1, 1]) {
+      const y = fy < 0 ? Y0 + inset : Y1 - inset;
+      // pick a height clear of the pins across the split and the part
+      const zs = [zMid, zMid - 6, zMid + 6, zb + railH + r5 + 2, Z1 - r5 - 2].filter(z => z - r5 > zb + railH + 1 && z + r5 < Z1 - 1 && !pinSpots.some(([py, pz]) => Math.hypot(py - y, pz - z) < pinR + r5 + 2.5) && !(y + r5 > b.min[1] - 3 && y - r5 < b.max[1] + 3));
+      if (!zs.length) continue; const z = zs[0], L = inset + 1;
+      const c = K(K(Manifold.cylinder(X1 - X0 + 2, r5, r5, 32).rotate([0, 90, 0])).translate([X0 - 1, y, z]));
+      const bx = K(K(Manifold.cube([X1 - X0 + 2, L, 2 * r5])).translate([X0 - 1, fy < 0 ? Y0 - 1 : y, z - r5]));
+      slots.push(K(Manifold.union([c, bx])));
+    }
+    if (!slots.length) info.warnings.push('No clear spot for clamping screw slots; increase the side wall.');
+  }
+  info.slots = slots.length;
   // ---- pieces ----
-  const common = [part, chan, ...corePockets, ...ventHoles];
+  const common = [part, chan, ...corePockets, ...ventHoles, ...slots];
   let base = K(K(Manifold.cube([X1 - X0, Y1 - Y0, zb - Z0])).translate([X0, Y0, Z0]));
   base = K(K(base.add(K(Manifold.union([...rails, ...basePins])))).subtract(K(Manifold.union(common))));
   let left = K(K(Manifold.cube([xs - X0, Y1 - Y0, Z1 - zb])).translate([X0, Y0, zb]));

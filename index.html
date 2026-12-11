@@ -132,6 +132,7 @@ summary{cursor:pointer;color:var(--acc);font-size:14px;padding:4px 0}
       <details><summary>More settings</summary>
         <div id="advFields" style="margin-top:6px"></div>
         <label class="chk"><input type="checkbox" id="vents" checked>Vents on the parting face</label>
+        <label class="chk"><input type="checkbox" id="slots" checked>Clamping screw slots on the sides (M5)</label>
         <label class="chk"><input type="checkbox" id="bolts">Bolt holes (M5)</label>
         <label class="chk"><input type="checkbox" id="pry" checked>Pry slots at two corners</label>
         <p class="meta" id="machNote"></p>
@@ -210,7 +211,7 @@ import * as CAM from './cam.js';
 const $ = id => document.getElementById(id);
 const DENS = { PP: .9, HDPE: .95, LDPE: .92, ABS: 1.05, PS: 1.05, PA6: 1.13, POM: 1.41, TPU: 1.2, PLA: 1.24, PETG: 1.27 };
 const S = { mach: 'mini', mat: 'sla', mode: null, plastic: 'PP', units: 1, orient: 0, draft: 'none', draftDeg: 1.5, show: 'mould',
-  over: {}, adv: {}, vents: true, bolts: null, pry: true, picking: false, name: 'sample', coreOff: {}, ventAt: [], gateN: '1' };
+  over: {}, adv: {}, vents: true, slots: true, bolts: null, pry: true, picking: false, name: 'sample', coreOff: {}, ventAt: [], gateN: '1' };
 let M, base = null, res = null, part = null, partMesh = null, autoF = null, zpAuto = 0;
 
 // ---------- three ----------
@@ -253,11 +254,12 @@ $('units').onchange = e => { S.units = +e.target.value; schedule(0); };
 $('draftDeg').oninput = e => { S.draftDeg = +e.target.value || 0; schedule(1); };
 $('orAuto').onclick = () => { if (effMode() === 'three') S.orient3 = T.autoOrient3(M, scaled()); else S.orient = C.autoOrient(M, scaled()); delete S.adv.zp; S.over = {}; S.ventAt = []; schedule(0); };
 $('orTurn').onclick = () => { if (effMode() === 'three') S.orient3 = ((S.orient3 ?? 0) + 1) % T.ORIENTS3.length; else S.orient = (S.orient + 1) % C.ORIENTS.length; delete S.adv.zp; S.over = {}; S.ventAt = []; schedule(0); };
-$('sample').onchange = e => { const v = e.target.value; e.target.value = ''; if (v === 'cap') setBase(C.samplePart(M), 'sample'); if (v === 'tee') { setBase(C.sampleTee(M), 'sample tee'); } };
+$('sample').onchange = e => { const v = e.target.value; e.target.value = ''; if (v === 'cap') setBase(C.samplePart(M), 'sample'); if (v === 'tee') { setBase(C.sampleTee(M), 'sample tee'); }
+  if (v === 'hook') { $('busy').hidden = false; $('busy').textContent = 'Loading the casing hook…'; fetch('./samples/casing-hook.json').then(r => r.json()).then(j => { const bin = atob(j.data), b = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i); const man = C.toManifold(M, C.parseSTL(b.buffer)); setBase(man, 'casing hook'); S.orient = C.autoOrient(M, scaled()); S.orient3 = null; schedule(0); }).catch(e => { $('busy').textContent = 'Could not load the sample: ' + e.message; }); } };
 $('explode').oninput = () => place();
 $('fitv').onclick = () => { draw.fitted = false; draw(true); };
 $('feedReset').onclick = () => { S.over = {}; S.ventAt = []; schedule(3); };
-for (const k of ['vents', 'pry']) $(k).onchange = e => { S[k] = e.target.checked; schedule(3); };
+for (const k of ['vents', 'pry', 'slots']) $(k).onchange = e => { S[k] = e.target.checked; schedule(3); };
 $('bolts').onchange = e => { S.bolts = e.target.checked; schedule(3); };
 $('pick').onclick = () => { if (S.picking) return endPick(); S.picking = true; $('pick').classList.add('on'); $('pick').classList.remove('pri'); $('pick').textContent = 'Cancel'; $('hint').textContent = 'Turn the view as usual, then tap the part where the gate should go'; $('hint').hidden = false; if (S.show !== 'check') { S.show = 'check'; syncSegs(); draw(); } const r = view.getBoundingClientRect(); if (r.top < 0 || r.bottom > innerHeight) view.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' }); };
 
@@ -294,7 +296,7 @@ async function readStep(buf) {
   for (const m of r.meshes) { const p = m.attributes.position.array, ix = m.index.array; for (let i = 0; i < ix.length; i++) { pos[k++] = p[ix[i] * 3]; pos[k++] = p[ix[i] * 3 + 1]; pos[k++] = p[ix[i] * 3 + 2]; } }
   const mesh = C.weld(pos, 1e-6); mesh.emptyFaces = empty; return mesh;
 }
-function setBase(m, name) { if (base) base.delete(); base = m; S.name = name; S.over = {}; S.adv = {}; S.orient = 0; S.orient3 = null; $('pname').textContent = name === 'sample' ? 'Showing sample part: cap with boss and tab' : name === 'sample tee' ? 'Showing sample part: coolant tee with barbs' : 'Loaded: ' + name; S.coreOff = {}; S.ventAt = []; schedule(0); }
+function setBase(m, name) { if (base) base.delete(); base = m; S.name = name; S.over = {}; S.adv = {}; S.orient = 0; S.orient3 = null; $('pname').textContent = name === 'sample' ? 'Showing sample part: cap with boss and tab' : name === 'sample tee' ? 'Showing sample part: coolant tee with barbs' : name === 'casing hook' ? 'Showing sample part: casing hook' : 'Loaded: ' + name; S.coreOff = {}; S.ventAt = []; schedule(0); }
 const scaled = () => base.scale([S.units, S.units, S.units]);
 
 // ---------- adjustable fields (semi-auto) ----------
@@ -368,11 +370,11 @@ function rebuild() {
     if (res) res.pieces.forEach(p => { try { p.man.delete(); } catch (e) { } });
     const bolts = S.bolts ?? (S.mat === 'alu');
     if (three) {
-      res = T.buildMould3(M, part, partMesh, { xs: zp, directY: eff.directY, sprueD: eff.sprueD, mat: S.mat, wall: adv.wall, roof: adv.roof, vents: S.vents, ventD: adv.ventD, seat: adv.seatD > 0 ? 'cone' : 'flat', seatD: adv.seatD, seatAngle: adv.seatAngle, cores: coresF, fixed: fpF, coreHead: adv.coreHead, coreGrip: adv.coreGrip, coreClr: adv.coreClr, ventAt: S.ventAt, ventHoleD: adv.ventHoleD });
+      res = T.buildMould3(M, part, partMesh, { xs: zp, directY: eff.directY, sprueD: eff.sprueD, mat: S.mat, wall: adv.wall, roof: adv.roof, vents: S.vents, ventD: adv.ventD, seat: adv.seatD > 0 ? 'cone' : 'flat', seatD: adv.seatD, seatAngle: adv.seatAngle, cores: coresF, fixed: fpF, coreHead: adv.coreHead, coreGrip: adv.coreGrip, coreClr: adv.coreClr, ventAt: S.ventAt, ventHoleD: adv.ventHoleD, slots: S.slots });
       res.pieces.forEach(p => p.exp = () => T.stlPiece(M, p));
       res.fixed = fpF;
     } else {
-    res = C.buildMould(M, part, partMesh, { ...eff, zp, mode, mat: S.mat, wall: adv.wall, roof: adv.roof, vents: S.vents, ventD: adv.ventD, bolts, pry: S.pry, pinClear: mat.pinClear, seat: adv.seatD > 0 ? 'cone' : 'flat', seatD: adv.seatD, seatAngle: adv.seatAngle, cores: coresF, coreHead: adv.coreHead, coreGrip: adv.coreGrip, coreClr: adv.coreClr, ventAt: S.ventAt, ventHoleD: adv.ventHoleD });
+    res = C.buildMould(M, part, partMesh, { ...eff, zp, mode, mat: S.mat, wall: adv.wall, roof: adv.roof, vents: S.vents, ventD: adv.ventD, bolts, pry: S.pry, pinClear: mat.pinClear, seat: adv.seatD > 0 ? 'cone' : 'flat', seatD: adv.seatD, seatAngle: adv.seatAngle, cores: coresF, coreHead: adv.coreHead, coreGrip: adv.coreGrip, coreClr: adv.coreClr, ventAt: S.ventAt, ventHoleD: adv.ventHoleD, slots: S.slots });
     const rA = res.A, rB = res.B;
     res.pieces = [{ key: 'A', name: mode === 'vice' ? 'Half A' : 'Half A (nozzle side)', man: rA, out: [0, 0, 1], exp: () => C.stlBinary(C.meshOf(rA), true) }, { key: 'B', name: 'Half B', man: rB, out: [0, 0, -1], exp: () => C.stlBinary(C.meshOf(rB), false) }];
     }
@@ -407,7 +409,7 @@ function report(pre, post, tot, deg, draftFail, eff, mode, mach, mat) {
   $('shotBar').style.width = Math.min(100, frac * 100) + '%'; $('shotBar').style.background = frac > 1 ? css('--bad') : frac > 0.85 ? css('--warn') : '';
   $('shotMeta').textContent = `Part ${(i.partVol / 1000).toFixed(1)} + feed ${(i.feedVol / 1000).toFixed(1)} cm³ · about ${g.toFixed(0)} g ${S.plastic} · ${Math.round(frac * 100)}% of ${mach.shot} cm³`;
   const p = i.press; $('block').textContent = `${Math.round(p.w)} × ${Math.round(p.d)} × ${Math.round(p.h)}`;
-  $('blockMeta').textContent = `mm, W × D × H as it sits under the nozzle · ${mode === 'three' ? '3-part: base + 2 side halves' : mode === 'vice' ? 'sprue on split line' : 'sprue through top'} · ${i.pins} ${mat.pins === 'dowel' ? 'Ø6 dowel holes' : 'printed pins'}${i.bolts ? ` · ${i.bolts} bolt holes` : ''}${i.cores ? ` · ${i.cores} inserts` : ''}`;
+  $('blockMeta').textContent = `mm, W × D × H as it sits under the nozzle · ${mode === 'three' ? '3-part: base + 2 side halves' : mode === 'vice' ? 'sprue on split line' : 'sprue through top'} · ${i.pins} ${mat.pins === 'dowel' ? 'Ø6 dowel holes' : 'printed pins'}${i.bolts ? ` · ${i.bolts} bolt holes` : ''}${i.cores ? ` · ${i.cores} inserts` : ''}${i.slots ? ` · ${i.slots} clamp slots` : ''}`;
   const issues = mach.fit(p); if (frac > 1) issues.unshift(`Shot is over the ${mach.shot} cm³ the press can inject`);
   $('fit').textContent = issues.length ? 'No' : 'Yes'; $('fit').style.color = issues.length ? css('--bad') : css('--ok');
   $('fitMeta').textContent = issues.length ? issues.join('. ') : `${mach.name}: ${mach.note.split('.')[0]}.`;
