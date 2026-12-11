@@ -108,14 +108,21 @@ export function buildMould3(M, part, mesh, o) {
   // ---- vents on the split face, out to the front and back ----
   const vents = [];
   if (o.vents) {
-    const r = part.rotate([0, -90, 0]), rb = r.boundingBox(), cs = r.slice(Math.min(rb.max[2] - 0.05, Math.max(rb.min[2] + 0.05, xs))), polys = cs.toPolygons(); cs.delete(); r.delete();
+    const mv = C.MOULD_MATS[o.mat] || C.MOULD_MATS.sla, VW = mv.ventW, VL = mv.ventLand, VR = Math.max(mv.ventRelief, o.ventD + 0.2);
     // rotated frame: (x', y', z') = (-z, y, x) for rotate [0,-90,0]; polygon coords are (x', y') = (-z, y)
+    const r = part.rotate([0, -90, 0]), rb = r.boundingBox(), sl = x => { const cs = r.slice(Math.min(rb.max[2] - 0.05, Math.max(rb.min[2] + 0.05, x))), p = cs.toPolygons(); cs.delete(); return p; };
+    const polys = sl(xs), all = [...polys, ...sl(xs - VR)]; r.delete();
+    info.vents = [];
     for (const sgn of [1, -1]) {
       let best = null; for (const p of polys) for (const q of p) if (!best || q[1] * sgn > best[1] * sgn) best = q;
-      if (!best) continue; const y = best[1], z = -best[0];
+      if (!best) continue; const z = -best[0];
+      // furthest reach of the part across the vent width, at the split face and as deep as the relief channel
+      let y = best[1]; for (const p of all) for (const q of p) if (Math.abs(-q[0] - z) <= VW / 2 + 0.3 && q[1] * sgn > y * sgn) y = q[1];
       if (cores.length && C.inCores(cores, [xs, y + sgn * 2, z], 1.5)) continue;
-      const len = sgn > 0 ? Y1 - y : y - Y0;
-      vents.push(K(K(Manifold.cube([o.ventD + 0.001, len + 2, 4])).translate([xs - o.ventD, sgn > 0 ? y - 1 : y - len - 1, z - 2])));
+      const len = sgn > 0 ? Y1 - y : y - Y0; if (len < VL + 2) continue;
+      const land = K(Manifold.cube([o.ventD + 0.001, VL + 1, VW])).translate([xs - o.ventD, sgn > 0 ? y - 1 : y - VL, z - VW / 2]);
+      const relief = K(Manifold.cube([VR, len - VL + 1, VW])).translate([xs - VR, sgn > 0 ? y + VL : y - len - 1, z - VW / 2]);
+      vents.push(K(Manifold.union([land, relief]))); info.vents.push({ p: [xs, y, z], d: [0, sgn, 0] });
     }
   }
   // ---- core inserts (bores across both pull directions) ----

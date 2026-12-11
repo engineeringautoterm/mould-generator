@@ -141,26 +141,39 @@ function simplify(pts, tol) {
 
 // ---------- G-code ----------
 export function writeGcode(tp, hm, o) {
-  const m = o.machine || MACHINE_3018, f3 = v => (Math.round(v * 1000) / 1000).toString(), L = [], safe = o.safeZ ?? 3;
+  const m = o.machine || MACHINE_3018, f3 = v => (Math.round(v * 1000) / 1000).toString(), safe = o.safeZ ?? 3;
   const S = rpm => Math.round(Math.min(m.rpm, rpm) / m.rpm * (o.smax || m.smax));
-  L.push(`(${o.title || 'Mould piece'})`, `(Made by the mould generator for ${m.name}, GRBL 1.1)`,
+  const allTools = [...new Set(tp.ops.map(op => op.tool))];
+  const header = (title, tools) => [`(${title})`, `(Made by the mould generator for ${m.name}, GRBL 1.1)`,
     `(Stock ${f3(hm.W)} x ${f3(hm.D)} x ${f3(hm.depth)} mm aluminium. Zero: X0 Y0 at the front-left corner, Z0 on the top face)`,
-    `(Cavity face up. Tools: ${[...new Set(tp.ops.map(op => op.tool))].map(t => `T${t.id} ${t.name}`).join(', ')})`,
+    `(Cavity face up. Tools: ${tools.map(t => `T${t.id} ${t.name}`).join(', ')})`,
     ...(hm.holes.length ? [`(Not cut here: ${hm.holes.length} through hole${hm.holes.length > 1 ? 's' : ''}, drill by hand: ${hm.holes.map(h => `D${f3(h.d)} at X${f3(h.x)} Y${f3(h.y)}`).join(', ')})`] : []),
-    'G21 G90 G17 G94', `G0 Z${f3(safe)}`);
-  let tool = null, x = null, y = null, z = null, f = null;
-  const emit = mv => {
-    let s = mv.g === 0 ? 'G0' : 'G1';
-    if (mv.x !== undefined && mv.x !== x) { s += ` X${f3(mv.x)}`; x = mv.x; }
-    if (mv.y !== undefined && mv.y !== y) { s += ` Y${f3(mv.y)}`; y = mv.y; }
-    if (mv.z !== undefined && mv.z !== z) { s += ` Z${f3(mv.z)}`; z = mv.z; }
-    if (s.length <= 2) return;
-    if (mv.g === 1) { const ff = Math.min(m.maxFeed, mv.f); if (ff !== f) { s += ` F${Math.round(ff)}`; f = ff; } }
-    L.push(s);
-  };
+    ...(o.stop ? ['(Block pushed into the corner stop. Home the machine first: $H. Homing lifts Z, then goes to the front-left corner)',
+      '(X0 Y0 is set from the corner stop below, so homing again at any time brings X and Y back; only Z needs setting for each bit)'] : ['(Home first if your machine homes, then zero X and Y at the block corner: homing again later keeps that zero)']),
+    '(Tip: $1=255 keeps the motors locked during the tool-change pause so X and Y cannot be pushed)',
+    'G21 G90 G17 G94', ...(o.stop ? [`G10 L2 P1 X${f3(o.stop.x)} Y${f3(o.stop.y)}`] : []), 'G54'];
   // spot for tool changes and Z re-zero: over the top face near the front-left corner, clear of the cavity
   const spot = flatSpot(hm, 6);
-  tp.ops.forEach((op, n) => {
+  const probeHere = () => ['G91 G38.2 Z-40 F80', 'G90', `G10 L20 P1 Z${f3(o.plate || 0)}`, 'G91 G0 Z5', 'G90'];
+  const cut = (L, op, st) => {
+    const emit = mv => {
+      let s = mv.g === 0 ? 'G0' : 'G1';
+      if (mv.x !== undefined && mv.x !== st.x) { s += ` X${f3(mv.x)}`; st.x = mv.x; }
+      if (mv.y !== undefined && mv.y !== st.y) { s += ` Y${f3(mv.y)}`; st.y = mv.y; }
+      if (mv.z !== undefined && mv.z !== st.z) { s += ` Z${f3(mv.z)}`; st.z = mv.z; }
+      if (s.length <= 2) return;
+      if (mv.g === 1) { const ff = Math.min(m.maxFeed, mv.f); if (ff !== st.f) { s += ` F${Math.round(ff)}`; st.f = ff; } }
+      L.push(s);
+    };
+    L.push(`(${op.name} with T${op.tool.id})`);
+    for (const mv of op.moves) emit(mv);
+  };
+  const startTool = (L, tool) => { L.push(`S${S(tool.rpm)} M3`, 'G4 P3', `G0 Z${f3(safe)}`); };
+  const end = L => L.push('M5', `G0 Z${f3(Math.max(safe, 15))}`, 'G0 X0 Y0', 'M30');
+  // one program, pausing for each tool change
+  const L = header(o.title || 'Mould piece', allTools);
+  let tool = null, st = {};
+  tp.ops.forEach(op => {
     if (!tool || op.tool.id !== tool.id) {
       if (tool) {
         L.push('M5', `G0 Z${f3(Math.max(safe, 15))}`, `G0 X${f3(spot[0])} Y${f3(spot[1])}`);
@@ -169,17 +182,29 @@ export function writeGcode(tp, hm, o) {
           L.push(`M0 (Fit T${op.tool.id}, put the probe plate on the top face under the tool, clip on, then resume)`,
             'G38.2 Z-25 F80', `G10 L20 P1 Z${f3(o.plate || 0)}`, `G0 Z${f3(Math.max(safe, 10))}`, 'M0 (Remove the probe plate and clip, then resume)');
         } else L.push(`M0 (Fit T${op.tool.id} ${op.tool.name}, then touch off Z0 on the top face and resume)`);
-        x = y = null; z = null; f = null;
+        st = {};
       } else L.push(`(Fit T${op.tool.id} ${op.tool.name} and set Z0 on the top face before starting)`);
-      tool = op.tool; L.push(`S${S(tool.rpm)} M3`, 'G4 P3');
-      L.push(`G0 Z${f3(safe)}`); z = safe;
+      tool = op.tool; startTool(L, tool); st.z = safe;
     }
-    L.push(`(${op.name} with T${op.tool.id})`);
-    for (const mv of op.moves) emit(mv);
+    cut(L, op, st);
   });
-  L.push('M5', `G0 Z${f3(Math.max(safe, 15))}`, 'G0 X0 Y0', 'M30');
-  return L.join('\n') + '\n';
+  end(L);
+  const text = L.join('\n') + '\n';
+  if (!o.split) return text;
+  // one program per tool: home or re-zero freely between files
+  const files = [];
+  for (const t of allTools) {
+    const n = files.length + 1, label = [...new Set(tp.ops.filter(op => op.tool === t).map(op => op.name.replace(/ \(.*\)/, '')))].join(' + '), F = header(`${o.title || 'Mould piece'} - file ${n} of ${allTools.length}: ${label} with T${t.id} ${t.name}`, [t]);
+    if (o.zero === 'probe') F.push(`M0 (Fit T${t.id} ${t.name}. Put the probe plate on the top face near the front-left corner, jog the bit a few mm above it, clip on, then resume)`, ...probeHere(), 'M0 (Remove the probe plate and clip, then resume)');
+    else F.push(`(Fit T${t.id} ${t.name} and set Z0 on the top face before starting)`);
+    startTool(F, t); const s2 = { z: safe };
+    for (const op of tp.ops) if (op.tool === t) cut(F, op, s2);
+    end(F);
+    files.push({ tool: t, n, label, text: F.join('\n') + '\n' });
+  }
+  return { text, files };
 }
+
 function flatSpot(hm, margin) {
   const { H, nx, ny, res } = hm, r = Math.ceil(4 / res);
   for (let s = margin; s < Math.min(hm.W, hm.D) / 2; s += 1) { const i = Math.round(s / res), j = Math.round(s / res); let ok = true; for (let b = -r; b <= r && ok; b++) for (let a = -r; a <= r && ok; a++) { const k = (i + a) + (j + b) * nx; if (i + a < 0 || j + b < 0 || i + a >= nx || j + b >= ny || H[k] < -0.01) ok = false; } if (ok) return [s, s]; }

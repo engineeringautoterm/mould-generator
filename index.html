@@ -153,15 +153,24 @@ summary{cursor:pointer;color:var(--acc);font-size:14px;padding:4px 0}
         <div class="row"><label class="chk" style="margin:0;flex:1"><input type="checkbox" id="cDet" checked>Detail where finishing can't reach</label><select id="cDetT" style="width:auto;max-width:50%"></select></div>
         <details><summary>Tool table: speeds, feeds, reach</summary><div class="ttab" id="cTools"></div><p class="meta">Starting values for aluminium on a 3018. Feeds are capped at 2000 mm/min.</p></details>
       </section>
-      <section class="step"><h2><i>3</i>Tool change</h2>
+      <section class="step"><h2><i>3</i>Block position and tool change</h2>
+        <div class="seg" id="cPos" style="margin-bottom:8px"><button data-v="hand">Zero X, Y by hand</button><button data-v="stop">Corner stop</button></div>
+        <div id="cStopBox" hidden>
+          <p class="meta" style="margin:0 0 8px">Screw the printed corner stop to the bed near the home corner (front left) and push each block into it. Once: home ($H), fit the 3.175 mm bit and touch the side of the bit to the stop's inside faces, then enter the machine readings (MPos). Every file then sets X0 Y0 at the block corner by itself, after homing.</p>
+          <label class="f"><span>Bit touching the inside of the left arm: machine X</span><input type="number" id="cStopX" step="0.01" placeholder="MPos X"></label>
+          <label class="f"><span>Bit touching the inside of the front arm: machine Y</span><input type="number" id="cStopY" step="0.01" placeholder="MPos Y"></label>
+          <div class="dl" style="margin-bottom:8px"><button class="btn" id="cStopDl">Download the corner stop (STL, print it)</button></div>
+        </div>
+        <div class="seg" id="cSplit" style="margin-bottom:8px"><button data-v="one">One file, pause between stages</button><button data-v="split">One file per stage</button></div>
         <div class="seg" id="cZero" style="margin-bottom:8px"><button data-v="pause">Pause, zero Z by hand</button><button data-v="probe">Pause and probe</button></div>
         <label class="f" id="cPlateRow" hidden><span>Probe plate thickness, mm</span><input type="number" id="cPlate" step="0.01" min="0" placeholder="measure"></label>
         <label class="f"><span>Spindle max S ($30)</span><input type="number" id="cSmax" value="1000" step="1"></label>
         <label class="f"><span>Safe height, mm</span><input type="number" id="cSafe" value="3" step="0.5" min="1"></label>
-        <p class="meta">GRBL 1.1 has no tool changer: the program stops the spindle, lifts, moves to a clear spot on the top face and pauses (M0). Change the bit, zero Z, then press resume.</p>
+        <p class="meta" id="cSplitMeta">GRBL 1.1 has no tool changer: the program stops the spindle, lifts, moves to a clear spot on the top face and pauses (M0). Change the bit, zero Z, then press resume. X and Y stay put: don't home during the pause.</p>
       </section>
       <section class="step"><h2><i>4</i>G-code</h2>
         <div class="dl"><button class="btn pri" id="cMake">Make G-code</button><button class="btn" id="cSave" disabled>Download .nc</button><label class="btn" for="cLoad" style="text-align:center">Open an .nc file in the viewer</label><input type="file" id="cLoad" accept=".nc,.gcode,.ngc,.tap,.txt" hidden></div>
+        <div class="dl" id="cFiles" hidden></div>
         <div id="cMsg" class="msg">Pick a mould piece and press Make G-code.</div>
       </section>
     </div>
@@ -296,7 +305,7 @@ async function readStep(buf) {
   for (const m of r.meshes) { const p = m.attributes.position.array, ix = m.index.array; for (let i = 0; i < ix.length; i++) { pos[k++] = p[ix[i] * 3]; pos[k++] = p[ix[i] * 3 + 1]; pos[k++] = p[ix[i] * 3 + 2]; } }
   const mesh = C.weld(pos, 1e-6); mesh.emptyFaces = empty; return mesh;
 }
-function setBase(m, name) { if (base) base.delete(); base = m; S.name = name; S.over = {}; S.adv = {}; S.orient = 0; S.orient3 = null; $('pname').textContent = name === 'sample' ? 'Showing sample part: cap with boss and tab' : name === 'sample tee' ? 'Showing sample part: coolant tee with barbs' : name === 'casing hook' ? 'Showing sample part: casing hook' : 'Loaded: ' + name; S.coreOff = {}; S.ventAt = []; schedule(0); }
+function setBase(m, name) { if (base) base.delete(); base = m; S.name = name; S.over = {}; S.adv = {}; S.orient = 0; S.orient3 = null; $('pname').textContent = name === 'sample' ? 'Showing sample part: cap with boss and tab' : name === 'sample tee' ? 'Showing sample part: coolant tee with barbs' : name === 'casing hook' ? 'Showing sample part: casing hook' : 'Loaded: ' + name; S.coreOff = {}; S.ventAt = []; S.ventLast = null; schedule(0); }
 const scaled = () => base.scale([S.units, S.units, S.units]);
 
 // ---------- adjustable fields (semi-auto) ----------
@@ -374,7 +383,7 @@ function rebuild() {
       res.pieces.forEach(p => p.exp = () => T.stlPiece(M, p));
       res.fixed = fpF;
     } else {
-    res = C.buildMould(M, part, partMesh, { ...eff, zp, mode, mat: S.mat, wall: adv.wall, roof: adv.roof, vents: S.vents, ventD: adv.ventD, bolts, pry: S.pry, pinClear: mat.pinClear, seat: adv.seatD > 0 ? 'cone' : 'flat', seatD: adv.seatD, seatAngle: adv.seatAngle, cores: coresF, coreHead: adv.coreHead, coreGrip: adv.coreGrip, coreClr: adv.coreClr, ventAt: S.ventAt, ventHoleD: adv.ventHoleD, slots: S.slots });
+    res = C.buildMould(M, part, partMesh, { ...eff, zp, mode, mat: S.mat, wall: adv.wall, roof: adv.roof, vents: S.vents, ventD: adv.ventD, bolts, pry: S.pry, pinClear: mat.pinClear, seat: adv.seatD > 0 ? 'cone' : 'flat', seatD: adv.seatD, seatAngle: adv.seatAngle, cores: coresF, coreHead: adv.coreHead, coreGrip: adv.coreGrip, coreClr: adv.coreClr, ventAt: S.ventAt, ventHoleD: adv.ventHoleD, slots: S.slots , ventLast: S.ventLast, ventLastGates: S.ventLastGates });
     const rA = res.A, rB = res.B;
     res.pieces = [{ key: 'A', name: mode === 'vice' ? 'Half A' : 'Half A (nozzle side)', man: rA, out: [0, 0, 1], exp: () => C.stlBinary(C.meshOf(rA), true) }, { key: 'B', name: 'Half B', man: rB, out: [0, 0, -1], exp: () => C.stlBinary(C.meshOf(rB), false) }];
     }
@@ -491,7 +500,13 @@ function runFill() {
       r.fill = F.simulate(M, part, chan, { gate: r.info.sprueTop, zp: r.zp, plastic: S.plastic, machine: S.mach, onSplit: r.three ? q => Math.abs(q[0] - r.info.xs) < 1 || Math.abs(q[2] - r.info.zb) < 1 : null, nearInsert: p => C.inCores(r.coresF || [], p, 3) || (r.info.ventHoles || []).some(v => Math.hypot(v.p[0] - p[0], v.p[1] - p[1], v.p[2] - p[2]) < 2.5) });
       if (chan) chan.delete();
     } catch (e) { console.error(e); r.fill = { error: e.message }; }
-    r.fillBusy = false; $('busy').hidden = true; if (r === res) { fillReport(); if (S.show === 'fill') draw(); }
+    r.fillBusy = false; $('busy').hidden = true;
+    // move the first split-line vent to where the plastic arrives last (one rebuild; the same gate gives the same spot)
+    const L = r.fill && r.fill.last, G = r.info.direct ? [[r.info.direct.x, r.info.direct.y]] : r.info.gates;
+    if (r === res && !r.three && S.vents && L && G && !(S.ventLast && S.ventLastGates && S.ventLastGates.length === G.length && S.ventLastGates.every((g, i) => Math.hypot(g[0] - G[i][0], g[1] - G[i][1]) < 1) && Math.hypot(S.ventLast[0] - L[0], S.ventLast[1] - L[1]) < 3)) {
+      S.ventLast = [L[0], L[1]]; S.ventLastGates = G.map(g => [g[0], g[1]]); schedule(3); return;
+    }
+    if (r === res) { fillReport(); if (S.show === 'fill') draw(); }
   }, 30);
 }
 function fillReport() {
@@ -508,6 +523,8 @@ function fillReport() {
   else parts.push('Last spots to fill are on the split line or by an insert, where air can get out.');
   if (f.weld.length > 20) parts.push('Orange marks show weld lines, where two flow fronts meet; these are weaker.');
   if (f.unreached > 0.5) parts.push(`${f.unreached.toFixed(0)}% of the part is not connected to the gate.`);
+  const sv = res.info.vents || [];
+  if (sv.length) parts.push(`<br>${sv.length} split-line vent${sv.length > 1 ? 's' : ''}${sv.some(v => v.last) ? ', one where the plastic arrives last' : ''}: ${S.mat === 'alu' ? '0.03' : '0.1'} mm deep for the first ${S.mat === 'alu' ? 1 : 1.5} mm, then a ${S.mat === 'alu' ? '0.4' : '0.5'} mm relief channel out to the edge.`);
   const vh = res.info.ventHoles || [];
   if (vh.length) parts.push(`<br>${vh.length} vent hole${vh.length > 1 ? 's' : ''} (Ø${(S.adv.ventHoleD ?? (S.mat === 'alu' ? 0.5 : 0.8))} mm) run from the last-to-fill spots straight out of the mould; trim the small nubs after moulding. <button class="btn" data-act="unvent" style="margin:6px 0">Remove vent holes</button>`);
   parts.push('<span class="meta">Simplified preview: a guide for gate and vent placement, not a full flow simulation.</span>');
@@ -634,16 +651,26 @@ function makeProgram() {
       if (!tp.ops.length) throw new Error(tp.warn[0] || 'Nothing to machine with these settings.');
       const plate = parseFloat($('cPlate').value);
       if (CNC.zero === 'probe' && !(plate >= 0)) throw new Error('Enter the probe plate thickness first (measure it with calipers).');
-      const text = CAM.writeGcode(tp, hm, { title: `${S.name} – ${p.name}`, zero: CNC.zero, plate, smax: +$('cSmax').value || 1000, safeZ: o.safeZ });
+      let stop = null;
+      if (CNC.pos === 'stop') { const sx = parseFloat($('cStopX').value), sy = parseFloat($('cStopY').value), r = (CNC.tools.find(t => t.id === 1)?.d || 3.175) / 2;
+        if (!isFinite(sx) || !isFinite(sy)) throw new Error('Enter the two machine readings from touching the corner stop first.');
+        stop = { x: sx - r, y: sy - r }; }
+      const out = CAM.writeGcode(tp, hm, { title: `${S.name} – ${p.name}`, zero: CNC.zero, plate, smax: +$('cSmax').value || 1000, safeZ: o.safeZ, stop, split: CNC.split === 'split' });
+      const text = typeof out === 'string' ? out : out.text;
       CNC.res = res; CNC.name = `${(S.name || 'part').replace(/[^\w\- ]/g, '')}_${p.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.nc`;
+      CNC.files = typeof out === 'string' ? null : out.files.map(f => ({ ...f, name: CNC.name.replace(/\.nc$/, `_${f.n}-${f.label.toLowerCase().replace(/[^a-z]+/g, '-')}-T${f.tool.id}.nc`) }));
+      $('cFiles').hidden = !CNC.files; $('cSave').hidden = !!CNC.files;
+      $('cFiles').innerHTML = CNC.files ? CNC.files.map((f, i) => `<button class="btn" data-i="${i}">Download file ${f.n}: ${f.label} (T${f.tool.id} ${f.tool.name.replace(/[<&]/g, '')})</button>`).join('') : '';
       targetMesh = mesh; loadProgram(text, hm, tp.warn);
     } catch (e) { console.error(e); $('cMsg').className = 'msg bad'; $('cMsg').textContent = e.message; }
     $('busy').hidden = true;
   }, 40);
 }
 $('cMake').onclick = () => res && makeProgram();
+$('cFiles').addEventListener('click', e => { const b = e.target.closest('button'); if (!b || !CNC.files) return; const f = CNC.files[+b.dataset.i]; if (f) save(new TextEncoder().encode(f.text), f.name); });
+$('cStopDl').onclick = () => save(C.stlBinary(C.meshOf(C.cornerStop(M)), false), 'corner-stop_3018.stl');
 $('cSave').onclick = () => CNC.text && save(new TextEncoder().encode(CNC.text), CNC.name || 'mould.nc');
-$('cLoad').onchange = async e => { const f = e.target.files[0]; if (!f) return; const text = await f.text(); CNC.name = f.name; CNC.res = null; targetMesh = null; loadProgram(text, null, [`Opened ${f.name}. Tool sizes come from the tool table where the file names T1–T4; anything else is drawn as the 3.175 mm flat.`]); e.target.value = ''; };
+$('cLoad').onchange = async e => { const f = e.target.files[0]; if (!f) return; const text = await f.text(); CNC.name = f.name; CNC.files = null; $('cFiles').hidden = true; $('cSave').hidden = false; CNC.res = null; targetMesh = null; loadProgram(text, null, [`Opened ${f.name}. Tool sizes come from the tool table where the file names T1–T4; anything else is drawn as the 3.175 mm flat.`]); e.target.value = ''; };
 function toolFor(tag) { const m = /T(\d+)/.exec(tag || ''); return CNC.tools.find(t => m && t.id === +m[1]) || CNC.tools[0]; }
 function loadProgram(text, hm, notes) {
   const pm = CAM.parseGcode(text), ck = CAM.checkMoves(pm, hm);
@@ -740,9 +767,11 @@ $('cPlay').onclick = () => {
   };
   requestAnimationFrame(step);
 };
-segs.push(seg('tab', 'tab', () => setTab(S.tab)), seg('cShow', 'cshow', () => { CNC.show = S.cshow; if (CNC.pm) drawCnc(false); }), seg('cDir', 'cdir', () => { CNC.dir = S.cdir; }), seg('cZero', 'czero', () => { CNC.zero = S.czero; $('cPlateRow').hidden = CNC.zero !== 'probe'; }));
+segs.push(seg('tab', 'tab', () => setTab(S.tab)), seg('cShow', 'cshow', () => { CNC.show = S.cshow; if (CNC.pm) drawCnc(false); }), seg('cDir', 'cdir', () => { CNC.dir = S.cdir; }), seg('cZero', 'czero', () => { CNC.zero = S.czero; $('cPlateRow').hidden = CNC.zero !== 'probe'; }),
+  seg('cPos', 'cpos', () => { CNC.pos = S.cpos; $('cStopBox').hidden = CNC.pos !== 'stop'; }),
+  seg('cSplit', 'csplit', () => { CNC.split = S.csplit; $('cSplitMeta').textContent = CNC.split === 'split' ? 'Roughing, finishing and detail each get their own file (each stage uses its own bit). Between files you can home ($H) again, even after switching off: X and Y come back to the same place. Fit the next bit, set Z0 on the top face, run the next file.' : 'GRBL 1.1 has no tool changer: the program stops the spindle, lifts, moves to a clear spot on the top face and pauses (M0). Change the bit, zero Z, then press resume. X and Y stay put: don\'t home during the pause.'; }));
 Object.defineProperty(S, 'cshow', { get: () => CNC.show, set: v => CNC.show = v });
-S.tab = 'mould'; S.cdir = 'x'; S.czero = 'pause'; cncSelects();
+S.tab = 'mould'; S.cdir = 'x'; S.czero = 'pause'; S.cpos = 'hand'; S.csplit = 'one'; CNC.pos = 'hand'; CNC.split = 'one'; cncSelects();
 
 // start
 syncSegs(); S.mode = null;

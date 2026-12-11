@@ -11,8 +11,8 @@ export const MACHINES = {
 };
 export const PLASTICS = { PP: 1.5, HDPE: 2.0, LDPE: 2.0, ABS: 0.5, PS: 0.5, PA6: 1.2, POM: 2.0, TPU: 1.0, PLA: 0.4, PETG: 0.5 };
 export const MOULD_MATS = {
-  sla: { name: 'SLA print (high-temp resin)', wall: 15, roof: 12, recDraft: 2, vent: 0.1, pinClear: 0.15, pins: 'printed', minRunner: 4 },
-  alu: { name: 'Aluminium (CNC)', wall: 12, roof: 10, recDraft: 1, vent: 0.03, pinClear: 0.01, pins: 'dowel', minRunner: 4 }
+  sla: { name: 'SLA print (high-temp resin)', wall: 15, roof: 12, recDraft: 2, vent: 0.1, ventLand: 1.5, ventRelief: 0.5, ventW: 4, pinClear: 0.15, pins: 'printed', minRunner: 4 },
+  alu: { name: 'Aluminium (CNC)', wall: 12, roof: 10, recDraft: 1, vent: 0.03, ventLand: 1, ventRelief: 0.4, ventW: 5, pinClear: 0.01, pins: 'dowel', minRunner: 4 }
 };
 const f = x => (Math.round(x * 10) / 10).toString();
 const D2R = Math.PI / 180;
@@ -333,13 +333,61 @@ export function buildMould(M, part, mesh, o) {
       ch.push(seg([ex, ey, zp], [L0[0], L0[1], zp], sprueR0, Math.max(rr, sprueR0 + L * taper)));
       info.sprueTop = [ex, ey, zp]; info.feedLen = L;
     }
-    // vents on the other three sides
-    if (o.vents) for (const k of [1, 2, 3]) {
-      const a = Math.atan2(uy, ux) + k * Math.PI / 2, vx = Math.round(Math.cos(a)), vy = Math.round(Math.sin(a)), p = support(polys, Math.cos(a), Math.sin(a), cores.length ? q => ![-2, 0, 2].some(j => inCores(cores, [q[0] - Math.sin(a) * j, q[1] + Math.cos(a) * j, zp], 1.5)) : null); if (!p) continue;
-      if (cores.some(c => Math.abs(c.d[2]) < 0.5 && c.d[0] * Math.cos(a) + c.d[1] * Math.sin(a) > 0.7)) continue;
-      const len = vx > 0 ? X1 - p[0] : vx < 0 ? p[0] - X0 : vy > 0 ? Y1 - p[1] : p[1] - Y0;
-      vents.push(K(K(Manifold.cube([len + 2, 4, o.ventD + 0.001])).translate([-1, -2, -o.ventD]).rotate([0, 0, Math.atan2(vy, vx) / D2R])).translate([p[0], p[1], zp]));
+  }
+  // split-line vents where the plastic arrives last: a short shallow land at the cavity, then a deeper relief channel out to the edge
+  if (o.vents) {
+    const mv = MOULD_MATS[o.mat] || MOULD_MATS.sla, VW = mv.ventW, VL = mv.ventLand, VR = Math.max(mv.ventRelief, o.ventD + 0.2), nV = o.ventN || 3;
+    const GL = info.direct ? [[info.direct.x, info.direct.y]] : info.gates, S0 = info.direct ? null : [info.sprue.x, info.sprue.y], fs = info.direct ? [] : [...info.feedSegs, ...info.gates.map(g => [g, S0]), [S0, [info.sprueTop[0], info.sprueTop[1]]]];
+    const low = zp - VR > b.min[2] + 0.05 ? sectionPolys(part, zp - VR) : [], all = [...polys, ...low];
+    const inside = q => polys.reduce((n, p) => n + (pip(q, p) ? 1 : 0), 0) % 2 === 1 || low.reduce((n, p) => n + (pip(q, p) ? 1 : 0), 0) % 2 === 1;
+    const cand = []; let carry = 0;
+    for (const p of polys) { if (sArea(p) <= 0) continue; for (let i = 0; i < p.length; i++) { const a = p[i], c = p[(i + 1) % p.length], ex = c[0] - a[0], ey = c[1] - a[1], L = Math.hypot(ex, ey); if (L < 1e-6) continue; for (; carry < L; carry += 1.5) cand.push({ q: [a[0] + ex * carry / L, a[1] + ey * carry / L], n: [ey / L, -ex / L] }); carry -= L; } }
+    const gd = q => Math.min(...GL.map(g => Math.hypot(q[0] - g[0], q[1] - g[1])));
+    const blocked = (x, y) => {
+      if (inCores(cores, [x, y, zp], VW / 2 + 1)) return true;
+      if (fs.some(([a2, b2]) => distSeg([x, y], a2, b2) < rr + VW / 2 + 1.5)) return true;
+      for (const c of cores) { if (Math.abs(c.d[2]) > 0.5) continue; const px = -c.d[1], py = c.d[0], lat = Math.abs((x - c.axisPt[0]) * px + (y - c.axisPt[1]) * py), along = (x - c.axisPt[0]) * c.d[0] + (y - c.axisPt[1]) * c.d[1]; if (along > 0 && lat < c.hs / 2 + VW / 2 + 1) return true; }
+      return false;
+    };
+    const route = (q, nrm) => {
+      let best = null;
+      for (const d of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        if (d[0] * nrm[0] + d[1] * nrm[1] < 0.35) continue;
+        const len = d[0] > 0 ? X1 - q[0] : d[0] < 0 ? q[0] - X0 : d[1] > 0 ? Y1 - q[1] : q[1] - Y0;
+        if (best && len >= best.len) continue;
+        const lx = -d[1], ly = d[0]; let tEx = 0, ok = true;
+        for (const k of [-VW / 2, 0, VW / 2]) {
+          const s0 = [q[0] + lx * k, q[1] + ly * k]; let tl = -3;
+          for (let t = -3; t <= 8; t += 0.1) if (inside([s0[0] + d[0] * t, s0[1] + d[1] * t])) tl = t + 0.1;
+          tEx = Math.max(tEx, tl);
+          const st = [s0[0] + d[0] * (tl + 0.05), s0[1] + d[1] * (tl + 0.05)], far = [s0[0] + d[0] * (len + 2), s0[1] + d[1] * (len + 2)];
+          if (all.some(p => p.some((a, i) => segX(st, far, a, p[(i + 1) % p.length])))) { ok = false; break; }
+        }
+        if (!ok || tEx + VL > len - 1) continue;
+        for (let t = tEx; t <= len && ok; t += 1) if (blocked(q[0] + d[0] * t, q[1] + d[1] * t)) ok = false;
+        if (ok) best = { d, len, tEx };
+      }
+      return best;
+    };
+    // first vent: where the fill preview says the plastic arrives last (else furthest from the gate); then each next one
+    // as far as possible from both the gate and the vents already placed
+    const lastOk = o.ventLast && (!o.ventLastGates || (o.ventLastGates.length === GL.length && o.ventLastGates.every((g, i) => Math.hypot(g[0] - GL[i][0], g[1] - GL[i][1]) < 1)));
+    const gap = Math.max(6, Math.min(30, Math.max(b.max[0] - b.min[0], b.max[1] - b.min[1]) / nV)), picked = [], rc = new Map();
+    const tryRoute = c => { if (!rc.has(c)) rc.set(c, route(c.q, c.n)); return rc.get(c); };
+    const pool = cand.filter(c => gd(c.q) >= (info.direct ? 3 : rr + 5));
+    if (lastOk) { const lq = o.ventLast, dl = c => Math.hypot(c.q[0] - lq[0], c.q[1] - lq[1]); for (const c of [...pool].sort((A, B) => dl(A) - dl(B)).slice(0, 25)) { const r = tryRoute(c); if (r) { picked.push({ ...c, ...r }); break; } } }
+    while (picked.length < nV) {
+      const dm = c => picked.length ? Math.min(...picked.map(p => Math.hypot(p.q[0] - c.q[0], p.q[1] - c.q[1]))) : Infinity;
+      const order = pool.filter(c => dm(c) >= gap).map(c => [Math.min(gd(c.q), dm(c)), c]).sort((A, B) => B[0] - A[0]);
+      let got = null; for (const [, c] of order) { const r = tryRoute(c); if (r) { got = { ...c, ...r }; break; } }
+      if (!got) break; picked.push(got);
     }
+    for (const v of picked) {
+      const a0 = v.tEx + VL, yaw = Math.atan2(v.d[1], v.d[0]) / D2R;
+      vents.push(K(K(Manifold.union([Manifold.cube([a0 + 1, VW, o.ventD + 0.001]).translate([-1, -VW / 2, -o.ventD]), Manifold.cube([v.len - a0 + 2, VW, VR]).translate([a0, -VW / 2, -VR])])).rotate([0, 0, yaw])).translate([v.q[0], v.q[1], zp]));
+    }
+    info.vents = picked.map(v => ({ p: v.q, d: v.d, last: lastOk && v === picked[0] && Math.hypot(v.q[0] - o.ventLast[0], v.q[1] - o.ventLast[1]) < 15 }));
+    if (!picked.length) info.warnings.push('No clear path for split-line vents; add vent holes from the fill preview.');
   }
   // nozzle seat
   if (o.seat === 'cone' && o.seatD > o.sprueD) {
@@ -582,6 +630,16 @@ export function clampSlot(M, H, bolt, openLen) {
   ]);
 }
 
+// corner stop for the 3018 bed: an L that the block is pushed into; inside corner at (0,0), block sits at x>=0, y>=0
+export function cornerStop(M, arm = 70, w = 16, h = 8) {
+  const { Manifold } = M, U = a => Manifold.union(a);
+  const body = U([Manifold.cube([arm + w, w, h]).translate([-w, -w, 0]), Manifold.cube([w, arm + w, h]).translate([-w, -w, 0])]);
+  const slot = (cx, cy, along) => { const L = 18, r = 3.25, c = Manifold.cylinder(h + 2, r, r, 32), seg = along === 'x' ? Manifold.cube([L, 2 * r, h + 2]).translate([-L / 2, -r, 0]) : Manifold.cube([2 * r, L, h + 2]).translate([-r, -L / 2, 0]);
+    const e1 = along === 'x' ? [-L / 2, 0] : [0, -L / 2], e2 = along === 'x' ? [L / 2, 0] : [0, L / 2];
+    return U([seg, c.translate([e1[0], e1[1], 0]), c.translate([e2[0], e2[1], 0])]).translate([cx, cy, -1]); };
+  const relief = Manifold.cylinder(h + 2, 1.5, 1.5, 24).translate([0, 0, -1]);
+  return body.subtract(U([slot(arm * 0.35, -w / 2, 'x'), slot(arm * 0.8, -w / 2, 'x'), slot(-w / 2, arm * 0.35, 'y'), slot(-w / 2, arm * 0.8, 'y'), relief]));
+}
 export function insertHead(M, c, hz, tf, P, grip, clr) {
   const { Manifold } = M, hs = c.hs, ns = Math.min(hs - 3, Math.max(c.size + 2, hs * 0.55)), lip = Math.min(3, Math.max(1.5, P * 0.4)), kt = tf - lip, all = [];
   const box = (w, z0, z1) => { const b = Manifold.cube([w, w, z1 - z0]), t = b.translate([c.cx - w / 2, c.cy - w / 2, z0]); b.delete(); all.push(t); return t; };
