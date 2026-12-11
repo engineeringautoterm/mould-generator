@@ -268,7 +268,8 @@ $('draftDeg').oninput = e => { S.draftDeg = +e.target.value || 0; schedule(1); }
 $('orAuto').onclick = () => { if (effMode() === 'three') S.orient3 = T.autoOrient3(M, scaled()); else S.orient = C.autoOrient(M, scaled()); delete S.adv.zp; S.over = {}; S.ventAt = []; schedule(0); };
 $('orTurn').onclick = () => { if (effMode() === 'three') S.orient3 = ((S.orient3 ?? 0) + 1) % T.ORIENTS3.length; else S.orient = (S.orient + 1) % C.ORIENTS.length; delete S.adv.zp; S.over = {}; S.ventAt = []; schedule(0); };
 $('sample').onchange = e => { const v = e.target.value; e.target.value = ''; if (v === 'cap') setBase(C.samplePart(M), 'sample'); if (v === 'tee') { setBase(C.sampleTee(M), 'sample tee'); }
-  if (v === 'hook') { $('busy').hidden = false; $('busy').textContent = 'Loading the casing hook…'; fetch('./samples/casing-hook.json').then(r => r.json()).then(j => { const bin = atob(j.data), b = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i); const man = C.toManifold(M, C.parseSTL(b.buffer)); setBase(man, 'casing hook'); S.orient = C.autoOrient(M, scaled()); S.orient3 = null; schedule(0); }).catch(e => { $('busy').textContent = 'Could not load the sample: ' + e.message; }); } };
+  if (v === 'hook') { $('busy').hidden = false; $('busy').textContent = 'Loading the casing hook…'; fetch('./samples/casing-hook.json').then(r => r.json()).then(j => { const bin = atob(j.data), b = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i); const man = C.toManifold(M, C.parseSTL(b.buffer)); setBase(man, 'casing hook'); S.orient = C.autoOrient(M, scaled()); S.orient3 = null; schedule(0); }).catch(e => { $('busy').textContent = 'Could not load the sample: ' + e.message; }); }
+  if (v === 'panel') { $('busy').hidden = false; $('busy').textContent = 'Loading the back panel…'; fetch('./samples/back-panel.json').then(r => r.json()).then(j => { const bin = atob(j.data), b = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i); const man = C.toManifold(M, C.parseSTL(b.buffer)); setBase(man, 'back panel'); S.orient = C.autoOrient(M, scaled()); S.orient3 = null; schedule(0); }).catch(e => { $('busy').textContent = 'Could not load the sample: ' + e.message; }); } };
 $('explode').oninput = () => place();
 $('fitv').onclick = () => { draw.fitted = false; draw(true); };
 $('feedReset').onclick = () => { S.over = {}; S.ventAt = []; schedule(3); };
@@ -309,7 +310,7 @@ async function readStep(buf) {
   for (const m of r.meshes) { const p = m.attributes.position.array, ix = m.index.array; for (let i = 0; i < ix.length; i++) { pos[k++] = p[ix[i] * 3]; pos[k++] = p[ix[i] * 3 + 1]; pos[k++] = p[ix[i] * 3 + 2]; } }
   const mesh = C.weld(pos, 1e-6); mesh.emptyFaces = empty; return mesh;
 }
-function setBase(m, name) { if (base) base.delete(); base = m; S.name = name; S.over = {}; S.adv = {}; S.orient = 0; S.orient3 = null; $('pname').textContent = name === 'sample' ? 'Showing sample part: cap with boss and tab' : name === 'sample tee' ? 'Showing sample part: coolant tee with barbs' : name === 'casing hook' ? 'Showing sample part: casing hook' : 'Loaded: ' + name; S.coreOff = {}; S.ventAt = []; S.ventLast = null; schedule(0); }
+function setBase(m, name) { if (base) base.delete(); base = m; S.name = name; S.over = {}; S.adv = {}; S.orient = 0; S.orient3 = null; $('pname').textContent = name === 'sample' ? 'Showing sample part: cap with boss and tab' : name === 'sample tee' ? 'Showing sample part: coolant tee with barbs' : name === 'casing hook' ? 'Showing sample part: casing hook' : name === 'back panel' ? 'Showing sample part: back panel 2025-04-2-V2' : 'Loaded: ' + name; S.coreOff = {}; S.ventAt = []; S.ventLast = null; schedule(0); }
 const scaled = () => base.scale([S.units, S.units, S.units]);
 
 // ---------- adjustable fields (semi-auto) ----------
@@ -345,7 +346,7 @@ const effMode = () => S.mode || C.MACHINES[S.mach].mode;
 // ---------- pipeline ----------
 let timer = 0, dirty = 9;
 function schedule(level) { dirty = Math.min(dirty, level); clearTimeout(timer); $('busy').hidden = false; $('busy').textContent = 'Building…'; timer = setTimeout(rebuild, 60); }
-let oriented = null, td0 = null, mesh0 = null, cores0 = [], fp0 = null;
+let oriented = null, td0 = null, mesh0 = null, env0 = null, cores0 = [], fp0 = null;
 const coreOn = c => !S.coreOff[c.key];
 function rebuild() {
   const lvl = dirty; dirty = 9;
@@ -357,24 +358,24 @@ function rebuild() {
       if (oriented) oriented.delete(); const sc = scaled();
       if (three) { if (S.orient3 == null) S.orient3 = T.autoOrient3(M, sc); oriented = T.orient3(sc, T.ORIENTS3[S.orient3]); }
       else oriented = C.orient(sc, C.ORIENTS[S.orient]);
-      sc.delete(); mesh0 = C.meshOf(oriented); td0 = C.triData(mesh0);
+      sc.delete(); mesh0 = C.meshOf(oriented); td0 = C.triData(mesh0); env0 = three ? null : C.envelope(mesh0, oriented);
       cores0 = three ? C.findCores(M, oriented, DIR3) : C.findCores(M, oriented); fp0 = three ? T.fixedPins(M, oriented) : null;
     }
     const mask0 = three ? C.coreMask(mesh0, [...cores0.filter(coreOn), ...fp0.down, ...fp0.side]) : C.coreMask(mesh0, cores0, coreOn);
-    if (lvl <= 0) zpAuto = three ? T.autoSplit(oriented, mesh0, mask0).zp : C.autoParting(oriented, td0, mask0).zp;
+    if (lvl <= 0) zpAuto = three ? T.autoSplit(oriented, mesh0, mask0).zp : C.autoParting(oriented, td0, mask0, env0).zp;
     const bb = oriented.boundingBox(), ax = three ? 0 : 2;
     const adv = { zp: zpAuto, wall: mat.wall, roof: mat.roof, shrink: C.PLASTICS[S.plastic], ventD: mat.vent, nozzle: mach.nozzle, seatD: mach.seatD, seatAngle: mach.seatAngle, coreHead: 12, coreGrip: 10, coreClr: mat.pinClear, ventHoleD: S.mat === 'alu' ? 0.5 : 0.8, ...S.adv };
     adv.zp = Math.min(bb.max[ax], Math.max(bb.min[ax], adv.zp));
     // draft
-    const pre = three ? T.classify3(mesh0, adv.zp, 0, mat.recDraft, mask0) : C.classify(td0, adv.zp, mat.recDraft, mask0), tot = pre.area.reduce((a, b) => a + b, 0);
+    const pre = three ? T.classify3(mesh0, adv.zp, 0, mat.recDraft, mask0) : C.classify(td0, adv.zp, mat.recDraft, mask0, env0), tot = pre.area.reduce((a, b) => a + b, 0);
     const deg = S.draft === 'auto' ? mat.recDraft : S.draft === 'custom' ? S.draftDeg : 0;
     let drafted = oriented, draftFail = false;
-    if (deg > 0) { const d = three ? T.addDraft3(M, oriented, mesh0, adv.zp, deg, mask0) : C.addDraft(M, oriented, adv.zp, deg, mask0); if (d) drafted = d; else draftFail = true; }
+    if (deg > 0) { const d = three ? T.addDraft3(M, oriented, mesh0, adv.zp, deg, mask0) : C.addDraft(M, oriented, adv.zp, deg, mask0, env0); if (d) drafted = d; else draftFail = true; }
     const s = 1 + adv.shrink / 100; if (part) part.delete(); part = drafted.scale([s, s, s]); if (drafted !== oriented) drafted.delete();
     partMesh = C.meshOf(part); const zp = adv.zp * s;
     const coresF = (three ? C.findCores(M, part, DIR3) : C.findCores(M, part)).filter(coreOn), fpF = three ? T.fixedPins(M, part) : null;
     const maskF = C.coreMask(partMesh, three ? [...coresF, ...fpF.down, ...fpF.side] : coresF);
-    const tdF = C.triData(partMesh), post = three ? T.classify3(partMesh, zp, 0, mat.recDraft, maskF) : C.classify(tdF, zp, mat.recDraft, maskF);
+    const tdF = C.triData(partMesh), post = three ? T.classify3(partMesh, zp, 0, mat.recDraft, maskF) : C.classify(tdF, zp, mat.recDraft, maskF, C.envelope(partMesh, part));
     // feed
     const machEff = { ...mach, nozzle: adv.nozzle };
     autoF = three ? { gateType: 'direct', sprueD: adv.nozzle + 0.5, directX: zp, ...T.autoFeed3(part, partMesh, zp, coresF) } : C.autoFeed(part, partMesh, zp, mode, machEff, mat, coresF);
@@ -414,7 +415,7 @@ function report(pre, post, tot, deg, draftFail, eff, mode, mach, mat) {
   const auto = k => !(k in S.over);
   $('feedMsg').innerHTML = res.three ? `<b>Sprue on the split line</b>, from the top straight down onto the part at ${(+eff.directY).toFixed(1)} mm along the split, Ø${eff.sprueD} mm entry. ${'directY' in S.over ? 'Placed by you.' : 'Placed automatically near the middle.'} The vice closes the two side halves on it; the base slides in on two rails.`
     : eff.gateType === 'direct'
-    ? `<b>Direct gate</b>: sprue drops straight onto the part at ${eff.directX.toFixed(1)}, ${eff.directY.toFixed(1)} mm, Ø${eff.sprueD} mm entry. ${auto('directX') ? 'Placed automatically on the thickest spot.' : 'Placed by you.'}`
+    ? `<b>Direct gate</b>: sprue drops straight onto the part at ${eff.directX.toFixed(1)}, ${eff.directY.toFixed(1)} mm, Ø${eff.sprueD} mm entry. ${auto('directX') ? 'Placed automatically on the thickest spot.' : 'Placed by you.'} <span style="color:var(--warn)">Careful: once cool, a sprue through a half can lock the part in that half so it won't come out. A side gate on the split line avoids that.</span>`
     : `<b>Side gate</b> ${eff.gateW}×${eff.gateT} mm, fed by a Ø${eff.runnerD} mm runner from the ${mode === 'vice' ? 'sprue on the split line' : 'sprue'}. ${'gateAt' in S.over ? 'Gate placed where you tapped; the sprue comes straight in from the nearest mould edge.' : auto('angle') ? 'Gate placed automatically near the middle of the part, clear of inserts.' : 'Gate side set by you.'}`;
   // readouts
   const i = res.info, vol = (i.partVol + i.feedVol) / 1000, g = vol * DENS[S.plastic], frac = vol / mach.shot;

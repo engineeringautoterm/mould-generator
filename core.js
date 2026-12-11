@@ -73,28 +73,103 @@ export function triData(mesh) {
   return { n, N, A, C };
 }
 // classify each triangle: 0 ok, 1 below recommended draft, 2 no draft (vertical), 3 undercut
-export function classify(td, zp, recDraft, mask) {
-  const cls = new Uint8Array(td.n), s = Math.sin(recDraft * D2R), s0 = Math.sin(0.25 * D2R), area = [0, 0, 0, 0, 0];
+// ---------- which half forms each face ----------
+// Inside the part's outline the split follows the part itself: mould material with nothing of the part above it
+// belongs to the top half (A), with nothing below it to the bottom half (B). Outside the outline it is the flat
+// parting plane. That lets the top half reach down into an open casing as a core (like a real cavity/core pair).
+export function rayGrid(mesh, cell = 2) {
+  const { vert: v, tri: t } = mesh; let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (let i = 0; i < v.length; i += 3) { x0 = Math.min(x0, v[i]); x1 = Math.max(x1, v[i]); y0 = Math.min(y0, v[i + 1]); y1 = Math.max(y1, v[i + 1]); }
+  const nx = Math.max(1, Math.ceil((x1 - x0) / cell)), ny = Math.max(1, Math.ceil((y1 - y0) / cell)), bins = Array.from({ length: nx * ny }, () => []);
+  for (let i = 0; i < t.length; i += 3) { const a = t[i] * 3, b = t[i + 1] * 3, c = t[i + 2] * 3;
+    const i0 = Math.max(0, Math.floor((Math.min(v[a], v[b], v[c]) - x0) / cell)), i1 = Math.min(nx - 1, Math.floor((Math.max(v[a], v[b], v[c]) - x0) / cell));
+    const j0 = Math.max(0, Math.floor((Math.min(v[a + 1], v[b + 1], v[c + 1]) - y0) / cell)), j1 = Math.min(ny - 1, Math.floor((Math.max(v[a + 1], v[b + 1], v[c + 1]) - y0) / cell));
+    for (let j = j0; j <= j1; j++) for (let ii = i0; ii <= i1; ii++) bins[ii + j * nx].push(i); }
+  const hits = (x, y) => { const ii = Math.floor((x - x0) / cell), j = Math.floor((y - y0) / cell); if (ii < 0 || j < 0 || ii >= nx || j >= ny) return []; const out = [];
+    for (const i of bins[ii + j * nx]) { const a = t[i] * 3, b = t[i + 1] * 3, c = t[i + 2] * 3, X0 = v[a], Y0 = v[a + 1], X1 = v[b], Y1 = v[b + 1], X2 = v[c], Y2 = v[c + 1];
+      const d = (Y1 - Y2) * (X0 - X2) + (X2 - X1) * (Y0 - Y2); if (Math.abs(d) < 1e-12) continue;
+      const l0 = ((Y1 - Y2) * (x - X2) + (X2 - X1) * (y - Y2)) / d, l1 = ((Y2 - Y0) * (x - X2) + (X0 - X2) * (y - Y2)) / d, l2 = 1 - l0 - l1;
+      if (l0 < 0 || l1 < 0 || l2 < 0) continue; out.push(l0 * v[a + 2] + l1 * v[b + 2] + l2 * v[c + 2]); }
+    return out; };
+  return { hits };
+}
+export function envelope(mesh, part) {
+  const { vert: v, tri: t } = mesh, n = t.length / 3, g = rayGrid(mesh), inSil = new Uint8Array(n), up = new Uint8Array(n), down = new Uint8Array(n), qz = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const a = t[i * 3] * 3, b = t[i * 3 + 1] * 3, c = t[i * 3 + 2] * 3;
+    const ux = v[b] - v[a], uy = v[b + 1] - v[a + 1], uz = v[b + 2] - v[a + 2], wx = v[c] - v[a], wy = v[c + 1] - v[a + 1], wz = v[c + 2] - v[a + 2];
+    let nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx; const l = Math.hypot(nx, ny, nz) || 1; nx /= l; ny /= l; nz /= l;
+    const qx = (v[a] + v[b] + v[c]) / 3 + nx * 0.15, qy = (v[a + 1] + v[b + 1] + v[c + 1]) / 3 + ny * 0.15, q2 = (v[a + 2] + v[b + 2] + v[c + 2]) / 3 + nz * 0.15;
+    const hs = g.hits(qx, qy); qz[i] = q2;
+    if (hs.length) { inSil[i] = 1; for (const z of hs) { if (z > q2 + 1e-3) up[i] = 1; else if (z < q2 - 1e-3) down[i] = 1; } }
+  }
+  const env = { n, inSil, up, down, qz, holes: [] };
+  if (part) throughHoles(mesh, part, env);
+  return env;
+}
+// holes straight through the part along the pull: each half forms its end of the hole, meeting where it is narrowest
+function throughHoles(mesh, part, env) {
+  const { vert: v, tri: t } = mesh, bb = part.boundingBox(), zs = []; for (let z = bb.min[2] + 0.05; z < bb.max[2] - 0.04; z += 0.25) zs.push(z);
+  const sl = zs.map(z => { const cs = part.slice(z), q = cs.toPolygons(); cs.delete(); return q; });
+  const outer = sl.flat().filter(q => sArea(q) > 0), obb = outer.map(q => { let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; for (const [x, y] of q) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); } return [x0, y0, x1, y1]; });
+  const filled = (x, y) => outer.some((q, k) => x >= obb[k][0] && x <= obb[k][2] && y >= obb[k][1] && y <= obb[k][3] && pip([x, y], q)), th = [], pts = [];
+  for (let i = 0; i < env.n; i++) { if (env.inSil[i]) continue; const a = t[i * 3] * 3, b = t[i * 3 + 1] * 3, c = t[i * 3 + 2] * 3;
+    const ux = v[b] - v[a], uy = v[b + 1] - v[a + 1], uz = v[b + 2] - v[a + 2], wx = v[c] - v[a], wy = v[c + 1] - v[a + 1], wz = v[c + 2] - v[a + 2];
+    let nx = uy * wz - uz * wy, ny = uz * wx - ux * wz; const l = Math.hypot(nx, ny, ux * wy - uy * wx) || 1;
+    const qx = (v[a] + v[b] + v[c]) / 3 + nx / l * 0.15, qy = (v[a + 1] + v[b + 1] + v[c + 1]) / 3 + ny / l * 0.15;
+    if (filled(qx, qy)) { th.push(i); pts.push([qx, qy]); } }
+  if (!th.length) return;
+  // group the faces of each hole
+  const par = th.map((_, k) => k), find = k => { while (par[k] !== k) k = par[k] = par[par[k]]; return k; }, cell = 1.5, grid = new Map();
+  pts.forEach((p, k) => { const key = Math.floor(p[0] / cell) + ',' + Math.floor(p[1] / cell); (grid.get(key) || grid.set(key, []).get(key)).push(k); });
+  pts.forEach((p, k) => { const ci = Math.floor(p[0] / cell), cj = Math.floor(p[1] / cell); for (let a = -1; a <= 1; a++) for (let b2 = -1; b2 <= 1; b2++) for (const j of grid.get((ci + a) + ',' + (cj + b2)) || []) if (Math.hypot(pts[j][0] - p[0], pts[j][1] - p[1]) < cell) par[find(j)] = find(k); });
+  const groups = new Map(); th.forEach((i, k) => { const r = find(k); (groups.get(r) || groups.set(r, []).get(r)).push(k); });
+  env.thSide = new Int8Array(env.n);
+  for (const ks of groups.values()) {
+    let cx = 0, cy = 0; for (const k of ks) { cx += pts[k][0]; cy += pts[k][1]; } cx /= ks.length; cy /= ks.length;
+    const lv = zs.map((z, n) => { let best = null; for (const q of sl[n]) { const a = sArea(q); if (a < 0 && pip([cx, cy], q) && (!best || -a < best.a)) best = { a: -a, q }; } return best; });
+    let zw = null, amin = Infinity; lv.forEach((L, n) => { if (L && L.a < amin - 1e-6) { amin = L.a; zw = zs[n]; } });
+    if (zw === null) continue;
+    const wz = lv.map((L, n) => L && L.a <= amin * 1.01 ? zs[n] : null).filter(z => z !== null); zw = wz[Math.floor((wz.length - 1) / 2)];
+    env.holes.push({ c: [cx, cy], zw, levels: zs.map((z, n) => lv[n] ? { z, q: lv[n].q } : null).filter(Boolean) });
+    for (const k of ks) env.thSide[th[k]] = env.qz[th[k]] >= zw ? 1 : -1;
+  }
+}
+// +1: formed by the top half, -1: by the bottom half, 0: enclosed (needs an insert)
+export function faceSide(env, i, zp) {
+  if (env.thSide && env.thSide[i]) return env.thSide[i];
+  if (env.inSil[i]) return !env.up[i] ? 1 : !env.down[i] ? -1 : 0;
+  return env.qz[i] >= zp ? 1 : -1;
+}
+export function classify(td, zp, recDraft, mask, env) {
+  const cls = new Uint8Array(td.n), s = Math.sin(recDraft * D2R), s0 = Math.sin(0.25 * D2R), s3 = Math.sin(3 * D2R), area = [0, 0, 0, 0, 0];
   for (let i = 0; i < td.n; i++) {
     if (mask && mask[i]) { cls[i] = 4; area[4] += td.A[i]; continue; }
-    const nz = td.N[i * 3 + 2], up = td.C[i] > zp + 1e-4 || (Math.abs(td.C[i] - zp) <= 1e-4 && nz > 0);
-    const dz = up ? nz : -nz; // positive = releases toward its own half
-    let c = 0; if (dz < -s0) c = 3; else if (dz < s0) c = 2; else if (dz < s * 0.999) c = 1;
+    const nz = td.N[i * 3 + 2];
+    let side;
+    if (env) { side = faceSide(env, i, zp); if (!side || (!env.inSil[i] && (side > 0 ? env.up[i] : env.down[i]))) { cls[i] = 3; area[3] += td.A[i]; continue; } }
+    else side = td.C[i] > zp + 1e-4 || (Math.abs(td.C[i] - zp) <= 1e-4 && nz > 0) ? 1 : -1;
+    const dz = side * nz; // positive = releases toward its own half
+    // up to 3° the wrong way is fixed by adding draft; steeper is a real undercut
+    let c = 0; if (dz < -s3) c = 3; else if (dz < s0) c = 2; else if (dz < s * 0.999) c = 1;
     cls[i] = c; area[c] += td.A[i];
   }
   return { cls, area };
 }
-export function undercutCurve(td, zmin, zmax, steps = 80, mask) {
-  const s0 = Math.sin(0.25 * D2R), out = [];
+export function undercutCurve(td, zmin, zmax, steps = 80, mask, env) {
+  const s0 = env ? Math.sin(3 * D2R) : Math.sin(0.25 * D2R), out = [];
+  let fixed = 0; const outside = [];
+  if (env) for (let i = 0; i < td.n; i++) { if (mask && mask[i]) continue; if (env.inSil[i]) { if (faceSide(env, i, 0) * td.N[i * 3 + 2] < -s0 || !faceSide(env, i, 0)) fixed += td.A[i]; } else outside.push(i); }
   for (let k = 0; k <= steps; k++) {
-    const zp = steps ? zmin + (zmax - zmin) * k / steps : zmin; let u = 0;
-    for (let i = 0; i < td.n; i++) { if (mask && mask[i]) continue; const nz = td.N[i * 3 + 2]; if (nz < -s0 && td.C[i] > zp + 1e-4) u += td.A[i]; else if (nz > s0 && td.C[i] < zp - 1e-4) u += td.A[i]; }
+    const zp = steps ? zmin + (zmax - zmin) * k / steps : zmin; let u = fixed;
+    if (env) { for (const i of outside) { const sd = faceSide(env, i, zp), nz = td.N[i * 3 + 2]; if (sd * nz < -s0 || (sd > 0 ? env.up[i] : env.down[i])) u += td.A[i]; } }
+    else for (let i = 0; i < td.n; i++) { if (mask && mask[i]) continue; const nz = td.N[i * 3 + 2]; if (nz < -s0 && td.C[i] > zp + 1e-4) u += td.A[i]; else if (nz > s0 && td.C[i] < zp - 1e-4) u += td.A[i]; }
     out.push([zp, u]);
   }
   return out;
 }
-export function autoParting(part, td, mask) {
-  const b = part.boundingBox(), z0 = b.min[2], z1 = b.max[2], curve = undercutCurve(td, z0, z1, 80, mask);
+export function autoParting(part, td, mask, env) {
+  const b = part.boundingBox(), z0 = b.min[2], z1 = b.max[2], curve = undercutCurve(td, z0, z1, 80, mask, env);
   const umin = Math.min(...curve.map(c => c[1])), tol = Math.max(1e-3, umin * 0.02);
   const cands = curve.filter(c => c[1] <= umin + tol).map(c => c[0]);
   const secA = z => { const zs = Math.min(z1 - 0.02, Math.max(z0 + 0.02, z)); const cs = part.slice(zs), ps = cs.toPolygons(); cs.delete(); let a = 0; for (const q of ps) { const s2 = sArea(q); if (s2 > 0) a += s2; } return a; };
@@ -109,9 +184,9 @@ export function autoOrient(M, base) {
   let best = null;
   ORIENTS.forEach((rot, i) => {
     if (i === 5) return; // 180 is same axis as 0
-    const p = orient(base, rot), mesh = meshOf(p), td = triData(mesh), cores = findCores(M, p), mask = coreMask(mesh, cores), { zp, undercut } = autoParting(p, td, mask), cl = classify(td, zp, 1, mask);
+    const p = orient(base, rot), mesh = meshOf(p), td = triData(mesh), cores = findCores(M, p), mask = coreMask(mesh, cores), env = envelope(mesh, p), { zp, undercut } = autoParting(p, td, mask, env), cl = classify(td, zp, 1, mask, env);
     // prefer orientations where the halves form the features themselves (fewer, smaller inserts)
-    const score = undercut * 1000 + cl.area[2] + cl.area[4] * 2 + cores.length * 50 + p.boundingBox().max[2] * 0.01;
+    const score = undercut * 1000 + cl.area[2] + cl.area[4] * 2 + cores.reduce((a, c) => a + 50 + c.size * c.size * 2, 0) + p.boundingBox().max[2] * 0.01;
     if (!best || score < best.score) best = { i, score };
     p.delete();
   });
@@ -119,7 +194,7 @@ export function autoOrient(M, base) {
 }
 
 // ---------- draft ----------
-export function addDraft(M, part, zp, angle, mask) {
+export function addDraft(M, part, zp, angle, mask, env) {
   if (!(angle > 0)) return part;
   const mesh = meshOf(part), v = mesh.vert.slice(), t = mesh.tri, td = triData(mesh), tn = Math.tan(angle * D2R);
   const nv = v.length / 3, acc = Array.from({ length: nv }, () => []), lim = Math.sin(Math.max(angle, 3) * D2R) * 1.5 + 0.05;
@@ -127,17 +202,20 @@ export function addDraft(M, part, zp, angle, mask) {
     if (mask && mask[i]) continue;
     const nx = td.N[i * 3], ny = td.N[i * 3 + 1], nz = td.N[i * 3 + 2]; if (Math.abs(nz) > lim) continue;
     const l = Math.hypot(nx, ny); if (l < 1e-6) continue;
-    for (let k = 0; k < 3; k++) acc[t[i * 3 + k]].push([nx / l, ny / l]);
+    const sd = env ? (faceSide(env, i, zp) || 1) : 0;
+    for (let k = 0; k < 3; k++) acc[t[i * 3 + k]].push([nx / l, ny / l, sd]);
   }
   for (let i = 0; i < nv; i++) {
     const ns = acc[i]; if (!ns.length) continue;
-    const h = Math.abs(v[i * 3 + 2] - zp) * tn; if (h < 1e-7) continue;
+    // faces formed by the top half lean in going up, by the bottom half going down (signed about the parting plane)
+    let sd = 0; for (const q of ns) sd += q[2]; const dzp = v[i * 3 + 2] - zp;
+    const h = (env && sd !== 0 ? Math.sign(sd) * dzp : Math.abs(dzp)) * tn; if (Math.abs(h) < 1e-7) continue;
     // pick the two most different wall normals; solve d·n = -h for both
     let a = ns[0], b = ns[0], md = 1;
     for (const q of ns) { const d = q[0] * a[0] + q[1] * a[1]; if (d < md) { md = d; b = q; } }
     let dx, dy;
     if (md > 0.87) { let sx = 0, sy = 0; for (const q of ns) { sx += q[0]; sy += q[1]; } const l = Math.hypot(sx, sy) || 1; dx = -sx / l * h; dy = -sy / l * h; }
-    else { const det = a[0] * b[1] - a[1] * b[0]; dx = -h * (b[1] - a[1]) / det; dy = -h * (a[0] - b[0]) / det; const L = Math.hypot(dx, dy); if (L > 3 * h) { dx *= 3 * h / L; dy *= 3 * h / L; } }
+    else { const det = a[0] * b[1] - a[1] * b[0]; dx = -h * (b[1] - a[1]) / det; dy = -h * (a[0] - b[0]) / det; const L = Math.hypot(dx, dy); if (L > 3 * Math.abs(h)) { dx *= 3 * Math.abs(h) / L; dy *= 3 * Math.abs(h) / L; } }
     v[i * 3] += dx; v[i * 3 + 1] += dy;
   }
   const m = new M.Mesh({ numProp: 3, vertProperties: v, triVerts: t });
@@ -224,10 +302,8 @@ export function autoFeed(part, mesh, zp, mode, machine, mat, cores = []) {
     if (!bd || score > bd.score) bd = { score, x, y };
   }
   if (bd) { res.directX = +bd.x.toFixed(1); res.directY = +bd.y.toFixed(1); }
-  if (mode === 'stacked' && bd && !cores.length) {
-    // prefer a direct gate for small parts that are thick enough under the sprue
-    const th = thicknessAt(mesh, bd.x, bd.y); if (th && th.t >= 1.5 && part.volume() < 15000 && th.top > zp) res.gateType = 'direct';
-  }
+  // never pick a direct sprue into the part by default: once the plastic cools the sprue can lock the part
+  // in that half (it happened on F107); feed from the split line instead. Direct gating stays a manual choice.
   return res;
 }
 
@@ -460,8 +536,15 @@ export function buildMould(M, part, mesh, o) {
       if (vents.length) { const hv = K(K(Manifold.union(vents)).intersect(ko)).volume(); if (hv > 0.001) info.warnings.push(`A vent crosses insert ${c.name}.`); }
     }
   }
-  const A0 = K(Manifold.cube([X1 - X0, Y1 - Y0, Z1 - zp])).translate([X0, Y0, zp]);
-  const B0 = K(Manifold.cube([X1 - X0, Y1 - Y0, zp - Z0])).translate([X0, Y0, Z0]);
+  let A0 = K(Manifold.cube([X1 - X0, Y1 - Y0, Z1 - zp])).translate([X0, Y0, zp]);
+  let B0 = K(Manifold.cube([X1 - X0, Y1 - Y0, zp - Z0])).translate([X0, Y0, Z0]);
+  // inside the part's outline the split follows the part: the top half reaches down into an open casing as a core,
+  // the bottom half up into one that opens downward; through holes are shut off where they are narrowest
+  if (o.followPart !== false) {
+    const { X, Y } = splitRegions(M, part, mesh, zp, K);
+    if (X) { A0 = K(A0.add(X)); B0 = K(B0.subtract(X)); info.coreDown = true; }
+    if (Y) { A0 = K(A0.subtract(Y)); B0 = K(B0.add(Y)); info.coreUp = true; }
+  }
   const ventHoles = [];
   for (const vp of o.ventAt || []) {
     const r0 = (o.ventHoleD || 0.8) / 2; let best = null;
@@ -639,6 +722,29 @@ export function cornerStop(M, arm = 70, w = 16, h = 8) {
     return U([seg, c.translate([e1[0], e1[1], 0]), c.translate([e2[0], e2[1], 0])]).translate([cx, cy, -1]); };
   const relief = Manifold.cylinder(h + 2, 1.5, 1.5, 24).translate([0, 0, -1]);
   return body.subtract(U([slot(arm * 0.35, -w / 2, 'x'), slot(arm * 0.8, -w / 2, 'x'), slot(-w / 2, arm * 0.35, 'y'), slot(-w / 2, arm * 0.8, 'y'), relief]));
+}
+// regions that cross the parting plane: X = mould material below zp that the top half forms, Y = above zp formed by the bottom half
+export function splitRegions(M, part, mesh, zp, K = m => m) {
+  const { Manifold, CrossSection } = M, env = envelope(mesh, part), { vert: v, tri: t } = mesh, s3 = Math.sin(3 * D2R), xs = [], ys = [];
+  for (let i = 0; i < env.n; i++) {
+    if (!env.inSil[i]) continue;
+    const a = t[i * 3] * 3, b = t[i * 3 + 1] * 3, c = t[i * 3 + 2] * 3, P = [[v[a], v[a + 1], v[a + 2]], [v[b], v[b + 1], v[b + 2]], [v[c], v[c + 1], v[c + 2]]];
+    const ux = P[1][0] - P[0][0], uy = P[1][1] - P[0][1], wx = P[2][0] - P[0][0], wy = P[2][1] - P[0][1], nzA = ux * wy - uy * wx; // 2x projected area, signed
+    if (Math.abs(nzA) < 1e-6) continue;
+    const zc = (P[0][2] + P[1][2] + P[2][2]) / 3;
+    if (nzA > 0 && !env.up[i] && zc < zp - 1e-4) xs.push(Manifold.hull([...P, ...P.map(q => [q[0], q[1], zp + 0.01])]));
+    else if (nzA < 0 && !env.down[i] && zc > zp + 1e-4) ys.push(Manifold.hull([...P, ...P.map(q => [q[0], q[1], zp - 0.01])]));
+  }
+  const holeCol = (h, z0, z1) => { const L = h.levels.filter(l => l.z >= z0 - 0.13 && l.z <= z1 + 0.13); if (!L.length) return null;
+    const cs = CrossSection.union(L.map(l => new CrossSection([sArea(l.q) < 0 ? l.q.slice().reverse() : l.q]))); if (cs.isEmpty()) return null; const m = cs.extrude(z1 - z0).translate([0, 0, z0]); cs.delete(); return m; };
+  for (const h of env.holes) {
+    if (h.zw < zp - 0.1) { const m = holeCol(h, h.zw, zp + 0.01); if (m) xs.push(m); }
+    else if (h.zw > zp + 0.1) { const m = holeCol(h, zp - 0.01, h.zw); if (m) ys.push(m); }
+  }
+  const okm = a => a.filter(m => { const g = m.volume() > 1e-6; if (!g) m.delete(); return g; }); xs.splice(0, xs.length, ...okm(xs)); ys.splice(0, ys.length, ...okm(ys));
+  const X = xs.length ? K(Manifold.union(xs)) : null, Y = ys.length ? K(Manifold.union(ys)) : null;
+  xs.forEach(m => m.delete()); ys.forEach(m => m.delete());
+  return { X, Y, env };
 }
 export function insertHead(M, c, hz, tf, P, grip, clr) {
   const { Manifold } = M, hs = c.hs, ns = Math.min(hs - 3, Math.max(c.size + 2, hs * 0.55)), lip = Math.min(3, Math.max(1.5, P * 0.4)), kt = tf - lip, all = [];
