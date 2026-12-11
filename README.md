@@ -1,0 +1,9 @@
+# Mould generator
+
+Browser tool that turns a part (STL or STEP) into a two-half injection mould for the HoliPress 38 and the Injection Mini V2.
+Static site, no build step: Netlify publishes this folder as it is.
+
+- `index.html` – the app
+- `core.js` – mould geometry (parting plane, draft, inserts, sprue/runner/gate, pins, vents)
+- `manifold.*` – manifold-3d geometry engine (Apache-2.0)
+- `occt-import-js.*` – STEP reader, OpenCascade (LGPL-2.1)

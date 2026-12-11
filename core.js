@@ -1,0 +1,484 @@
+// Mould generator geometry core. Pure functions over manifold-3d; runs in browser and node.
+// Mould frame: draw (opening) axis = +Z, parting plane z = zp. Half A is above (z>=zp), half B below.
+
+export const MACHINES = {
+  hp38: { name: 'HoliPress 38', shot: 38, nozzle: 3, seat: 'flat', seatD: 0, seatAngle: 90, mode: 'vice',
+    fit: d => { const out = []; if (d.h > 190) out.push(`Mould is ${f(d.h)} mm tall under the nozzle; max 190 mm`); if (d.h < 10) out.push('Mould under 10 mm'); return out; },
+    note: 'Height under nozzle 0–190 mm, mould 10–200 mm. Clamp width: check your vice.' },
+  mini: { name: 'Injection Mini V2', shot: 80, nozzle: 4, seat: 'cone', seatD: 12, seatAngle: 90, mode: 'vice',
+    fit: d => { const out = []; const [a, b] = [d.w, d.d].sort((x, y) => x - y); if (a > 160 || b > 260) out.push(`Footprint ${f(d.w)} × ${f(d.d)} mm exceeds 160 × 260 mm mould space`); if (d.h > 180) out.push(`Mould ${f(d.h)} mm tall; mould space is 180 mm`); return out; },
+    note: 'Mould space 160 × 260 × 180 mm. Nozzle tip size and taper not published: measure and set them.' }
+};
+export const PLASTICS = { PP: 1.5, HDPE: 2.0, LDPE: 2.0, ABS: 0.5, PS: 0.5, PA6: 1.2, POM: 2.0, TPU: 1.0, PLA: 0.4, PETG: 0.5 };
+export const MOULD_MATS = {
+  sla: { name: 'SLA print (high-temp resin)', wall: 15, roof: 12, recDraft: 2, vent: 0.1, pinClear: 0.15, pins: 'printed', minRunner: 4 },
+  alu: { name: 'Aluminium (CNC)', wall: 12, roof: 10, recDraft: 1, vent: 0.03, pinClear: 0.01, pins: 'dowel', minRunner: 4 }
+};
+const f = x => (Math.round(x * 10) / 10).toString();
+const D2R = Math.PI / 180;
+
+// ---------- mesh helpers ----------
+export function parseSTL(buf) {
+  const dv = new DataView(buf);
+  const isBin = buf.byteLength >= 84 && 84 + dv.getUint32(80, true) * 50 === buf.byteLength;
+  let pos;
+  if (isBin) {
+    const n = dv.getUint32(80, true); pos = new Float32Array(n * 9);
+    for (let i = 0; i < n; i++) for (let k = 0; k < 9; k++) pos[i * 9 + k] = dv.getFloat32(84 + i * 50 + 12 + k * 4, true);
+  } else {
+    const txt = new TextDecoder().decode(buf); const a = [];
+    const re = /vertex\s+([-+\d.eE]+)\s+([-+\d.eE]+)\s+([-+\d.eE]+)/g; let m;
+    while ((m = re.exec(txt))) a.push(+m[1], +m[2], +m[3]);
+    if (!a.length) throw new Error('No triangles found in this STL');
+    pos = new Float32Array(a);
+  }
+  return weld(pos);
+}
+export function weld(pos, rel = 1e-7) {
+  let mn = Infinity, mx = -Infinity; for (const v of pos) { if (v < mn) mn = v; if (v > mx) mx = v; }
+  const q = Math.max(1e-6, (mx - mn) * rel), map = new Map(), verts = [], tri = new Uint32Array(pos.length / 3);
+  for (let i = 0; i < pos.length; i += 3) {
+    const key = Math.round(pos[i] / q) + ',' + Math.round(pos[i + 1] / q) + ',' + Math.round(pos[i + 2] / q);
+    let id = map.get(key); if (id === undefined) { id = verts.length / 3; map.set(key, id); verts.push(pos[i], pos[i + 1], pos[i + 2]); }
+    tri[i / 3] = id;
+  }
+  // drop degenerate triangles
+  const keep = []; for (let t = 0; t < tri.length; t += 3) { const a = tri[t], b = tri[t + 1], c = tri[t + 2]; if (a !== b && b !== c && a !== c) keep.push(a, b, c); }
+  return { vert: new Float32Array(verts), tri: new Uint32Array(keep) };
+}
+export function toManifold(M, mesh) {
+  const m = new M.Mesh({ numProp: 3, vertProperties: mesh.vert, triVerts: mesh.tri });
+  m.merge();
+  try { return new M.Manifold(m); }
+  catch (e) { throw new Error('This part is not a closed solid (open edges or self-intersections). Repair or re-export it as a watertight STL.'); }
+}
+export function meshOf(man) { const g = man.getMesh(); return { vert: g.vertProperties, tri: g.triVerts }; }
+
+// ---------- orientation ----------
+export const ORIENTS = [[0, 0, 0], [90, 0, 0], [-90, 0, 0], [0, 90, 0], [0, -90, 0], [180, 0, 0]];
+export function orient(part, rot) {
+  const r = part.rotate(rot), b = r.boundingBox();
+  return r.translate([-(b.min[0] + b.max[0]) / 2, -(b.min[1] + b.max[1]) / 2, -b.min[2]]);
+}
+
+// per-triangle data for analysis
+export function triData(mesh) {
+  const { vert: v, tri: t } = mesh, n = t.length / 3, N = new Float32Array(n * 3), A = new Float32Array(n), C = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const a = t[i * 3] * 3, b = t[i * 3 + 1] * 3, c = t[i * 3 + 2] * 3;
+    const ux = v[b] - v[a], uy = v[b + 1] - v[a + 1], uz = v[b + 2] - v[a + 2], wx = v[c] - v[a], wy = v[c + 1] - v[a + 1], wz = v[c + 2] - v[a + 2];
+    let nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx; const l = Math.hypot(nx, ny, nz) || 1;
+    N[i * 3] = nx / l; N[i * 3 + 1] = ny / l; N[i * 3 + 2] = nz / l; A[i] = l / 2; C[i] = (v[a + 2] + v[b + 2] + v[c + 2]) / 3;
+  }
+  return { n, N, A, C };
+}
+// classify each triangle: 0 ok, 1 below recommended draft, 2 no draft (vertical), 3 undercut
+export function classify(td, zp, recDraft, mask) {
+  const cls = new Uint8Array(td.n), s = Math.sin(recDraft * D2R), s0 = Math.sin(0.25 * D2R), area = [0, 0, 0, 0, 0];
+  for (let i = 0; i < td.n; i++) {
+    if (mask && mask[i]) { cls[i] = 4; area[4] += td.A[i]; continue; }
+    const nz = td.N[i * 3 + 2], up = td.C[i] > zp + 1e-4 || (Math.abs(td.C[i] - zp) <= 1e-4 && nz > 0);
+    const dz = up ? nz : -nz; // positive = releases toward its own half
+    let c = 0; if (dz < -s0) c = 3; else if (dz < s0) c = 2; else if (dz < s * 0.999) c = 1;
+    cls[i] = c; area[c] += td.A[i];
+  }
+  return { cls, area };
+}
+export function undercutCurve(td, zmin, zmax, steps = 80, mask) {
+  const s0 = Math.sin(0.25 * D2R), out = [];
+  for (let k = 0; k <= steps; k++) {
+    const zp = steps ? zmin + (zmax - zmin) * k / steps : zmin; let u = 0;
+    for (let i = 0; i < td.n; i++) { if (mask && mask[i]) continue; const nz = td.N[i * 3 + 2]; if (nz < -s0 && td.C[i] > zp + 1e-4) u += td.A[i]; else if (nz > s0 && td.C[i] < zp - 1e-4) u += td.A[i]; }
+    out.push([zp, u]);
+  }
+  return out;
+}
+export function autoParting(part, td, mask) {
+  const b = part.boundingBox(), z0 = b.min[2], z1 = b.max[2], curve = undercutCurve(td, z0, z1, 80, mask);
+  const umin = Math.min(...curve.map(c => c[1])), tol = Math.max(1e-3, umin * 0.02);
+  const cands = curve.filter(c => c[1] <= umin + tol).map(c => c[0]);
+  const secA = z => { const zs = Math.min(z1 - 0.02, Math.max(z0 + 0.02, z)); const cs = part.slice(zs), ps = cs.toPolygons(); cs.delete(); let a = 0; for (const q of ps) { const s2 = sArea(q); if (s2 > 0) a += s2; } return a; };
+  let best = cands[0], bestA = -1;
+  const areas = cands.map(secA), amax = Math.max(...areas);
+  // among near-equal widest sections, take the middle one (round parts split on their centreline)
+  const top = cands.filter((z, i) => areas[i] >= amax * 0.995); best = top[Math.floor((top.length - 1) / 2)]; if (top.length % 2 === 0) best = (top[top.length / 2 - 1] + top[top.length / 2]) / 2; bestA = amax;
+  const endI = cands.findIndex((z, i) => (z === z0 || z === z1) && areas[i] >= amax * 0.99); if (endI >= 0) best = cands[endI];
+  return { zp: best, undercut: umin };
+}
+export function autoOrient(M, base) {
+  let best = null;
+  ORIENTS.forEach((rot, i) => {
+    if (i === 5) return; // 180 is same axis as 0
+    const p = orient(base, rot), mesh = meshOf(p), td = triData(mesh), cores = findCores(M, p), mask = coreMask(mesh, cores), { zp, undercut } = autoParting(p, td, mask), cl = classify(td, zp, 1, mask);
+    // prefer orientations where the halves form the features themselves (fewer, smaller inserts)
+    const score = undercut * 1000 + cl.area[2] + cl.area[4] * 2 + cores.length * 50 + p.boundingBox().max[2] * 0.01;
+    if (!best || score < best.score) best = { i, score };
+    p.delete();
+  });
+  return best.i;
+}
+
+// ---------- draft ----------
+export function addDraft(M, part, zp, angle, mask) {
+  if (!(angle > 0)) return part;
+  const mesh = meshOf(part), v = mesh.vert.slice(), t = mesh.tri, td = triData(mesh), tn = Math.tan(angle * D2R);
+  const nv = v.length / 3, acc = Array.from({ length: nv }, () => []), lim = Math.sin(Math.max(angle, 3) * D2R) * 1.5 + 0.05;
+  for (let i = 0; i < td.n; i++) {
+    if (mask && mask[i]) continue;
+    const nx = td.N[i * 3], ny = td.N[i * 3 + 1], nz = td.N[i * 3 + 2]; if (Math.abs(nz) > lim) continue;
+    const l = Math.hypot(nx, ny); if (l < 1e-6) continue;
+    for (let k = 0; k < 3; k++) acc[t[i * 3 + k]].push([nx / l, ny / l]);
+  }
+  for (let i = 0; i < nv; i++) {
+    const ns = acc[i]; if (!ns.length) continue;
+    const h = Math.abs(v[i * 3 + 2] - zp) * tn; if (h < 1e-7) continue;
+    // pick the two most different wall normals; solve d·n = -h for both
+    let a = ns[0], b = ns[0], md = 1;
+    for (const q of ns) { const d = q[0] * a[0] + q[1] * a[1]; if (d < md) { md = d; b = q; } }
+    let dx, dy;
+    if (md > 0.87) { let sx = 0, sy = 0; for (const q of ns) { sx += q[0]; sy += q[1]; } const l = Math.hypot(sx, sy) || 1; dx = -sx / l * h; dy = -sy / l * h; }
+    else { const det = a[0] * b[1] - a[1] * b[0]; dx = -h * (b[1] - a[1]) / det; dy = -h * (a[0] - b[0]) / det; const L = Math.hypot(dx, dy); if (L > 3 * h) { dx *= 3 * h / L; dy *= 3 * h / L; } }
+    v[i * 3] += dx; v[i * 3 + 1] += dy;
+  }
+  const m = new M.Mesh({ numProp: 3, vertProperties: v, triVerts: t });
+  try { return new M.Manifold(m); } catch (e) { return null; }
+}
+
+// ---------- vertical ray (thickness) ----------
+export function zHits(mesh, x, y) {
+  const { vert: v, tri: t } = mesh, hits = [];
+  for (let i = 0; i < t.length; i += 3) {
+    const a = t[i] * 3, b = t[i + 1] * 3, c = t[i + 2] * 3;
+    const x0 = v[a], y0 = v[a + 1], x1 = v[b], y1 = v[b + 1], x2 = v[c], y2 = v[c + 1];
+    if ((x < x0 && x < x1 && x < x2) || (x > x0 && x > x1 && x > x2) || (y < y0 && y < y1 && y < y2) || (y > y0 && y > y1 && y > y2)) continue;
+    const d = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2); if (Math.abs(d) < 1e-12) continue;
+    const l0 = ((y1 - y2) * (x - x2) + (x2 - x1) * (y - y2)) / d, l1 = ((y2 - y0) * (x - x2) + (x0 - x2) * (y - y2)) / d, l2 = 1 - l0 - l1;
+    if (l0 < 0 || l1 < 0 || l2 < 0) continue;
+    hits.push(l0 * v[a + 2] + l1 * v[b + 2] + l2 * v[c + 2]);
+  }
+  hits.sort((p, q) => q - p); const u = []; for (const h of hits) if (!u.length || Math.abs(u[u.length - 1] - h) > 1e-4) u.push(h);
+  return u; // top to bottom
+}
+export function thicknessAt(mesh, x, y) { const h = zHits(mesh, x, y); return h.length >= 2 ? { top: h[0], t: h[0] - h[1] } : null; }
+
+// support point of section polygons in direction (dx,dy)
+// furthest section point in a direction; on a flat edge, take the point nearest the middle of the part
+function support(polys, dx, dy) {
+  let bd = -Infinity; for (const p of polys) for (const q of p) bd = Math.max(bd, q[0] * dx + q[1] * dy);
+  let best = null, off = Infinity;
+  for (const p of polys) for (let i = 0; i < p.length; i++) {
+    const a = p[i], b = p[(i + 1) % p.length], da = a[0] * dx + a[1] * dy, db = b[0] * dx + b[1] * dy;
+    if (da < bd - 0.3 && db < bd - 0.3) continue;
+    // closest point to the centre line along this near-extreme edge
+    const ex = b[0] - a[0], ey = b[1] - a[1], L = ex * ex + ey * ey, t = L ? Math.max(0, Math.min(1, -((a[0] * -dy + a[1] * dx) * (ex * -dy + ey * dx)) / (((ex * -dy + ey * dx) ** 2) || 1))) : 0;
+    for (const q of [a, b, [a[0] + ex * t, a[1] + ey * t]]) { if (q[0] * dx + q[1] * dy < bd - 0.3) continue; const o = Math.abs(q[0] * -dy + q[1] * dx); if (o < off) { off = o; best = q; } }
+  }
+  return best;
+}
+function sectionPolys(part, zp) { const b = part.boundingBox(), zs = Math.min(b.max[2] - 0.05, Math.max(b.min[2] + 0.05, zp)), cs = part.slice(zs), p = cs.toPolygons(); cs.delete(); return p; }
+
+// ---------- auto feed (sprue / runner / gate) ----------
+export function autoFeed(part, mesh, zp, mode, machine, mat, cores = []) {
+  const avoid = cores.filter(c => Math.abs(c.d[2]) < 0.5).map(c => Math.atan2(c.d[1], c.d[0]));
+  const polys = sectionPolys(part, zp), b = part.boundingBox();
+  const nozzle = machine.nozzle, runnerD = Math.min(6, Math.max(mat.minRunner, nozzle + 1));
+  const res = { gateType: mode === 'vice' ? 'side' : 'side', runnerD, sprueD: nozzle + 0.5, runnerLen: 14, gateW: 4, gateT: 1.5, angle: 270, directX: 0, directY: 0 };
+  // side gate: try 24 directions, gate into thickest wall at the boundary
+  let best = null;
+  for (let k = 0; k < 24; k++) {
+    const ang = k * 15; if (mode === 'vice' && ang % 90) continue;
+    if (avoid.some(a => Math.cos(a - ang * D2R) > 0.7)) continue;
+    const dx = Math.cos(ang * D2R), dy = Math.sin(ang * D2R), p = support(polys, dx, dy); if (!p) continue;
+    if (cores.length && [-1, 0, 1].some(k => inCores(cores, [p[0] - dx * 1.5 - dy * k * 3, p[1] - dy * 1.5 + dx * k * 3, zp], 2))) continue;
+    const th = thicknessAt(mesh, p[0] - dx * 1.2, p[1] - dy * 1.2); const t = th ? th.t : 0;
+    const score = t - (ang === 270 ? 0 : 0.05); // slight preference for front side
+    if (!best || score > best.score + 1e-6) best = { score, ang, t };
+  }
+  if (best) { res.angle = best.ang; res.gateT = +Math.max(0.6, Math.min(runnerD * 0.6, best.t * 0.6)).toFixed(1); res.gateW = +Math.max(2, Math.min(8, runnerD * 1.2)).toFixed(1); }
+  // direct gate: thickest point near centre, reachable from top
+  let bd = null; const W = b.max[0] - b.min[0], H = b.max[1] - b.min[1];
+  for (let i = 0; i <= 12; i++) for (let j = 0; j <= 12; j++) {
+    const x = b.min[0] + W * (0.04 + 0.92 * i / 12), y = b.min[1] + H * (0.04 + 0.92 * j / 12), th = thicknessAt(mesh, x, y);
+    if (!th || th.t < 0.8) continue; const r = Math.hypot(x, y) / Math.max(W, H);
+    // landing must be flat under the whole sprue end, and well clear of any insert
+    const rs = (nozzle + 0.5) / 2 + 1; let lo = th.top, hi = th.top, bad = false;
+    for (let k = 0; k < 8 && !bad; k++) { const a = k * Math.PI / 4, q = thicknessAt(mesh, x + Math.cos(a) * rs, y + Math.sin(a) * rs); if (!q) { bad = true; break; } lo = Math.min(lo, q.top); hi = Math.max(hi, q.top); }
+    if (bad || hi - lo > 0.6) continue;
+    if (cores.length && [0, 1, 2, 3, 4, 5, 6, 7, 8].some(k => { const a = k * Math.PI / 4, rr = k === 8 ? 0 : rs; return inCores(cores, [x + Math.cos(a) * rr, y + Math.sin(a) * rr, lo - 0.3 - 1.2]); })) continue;
+    const score = Math.min(th.t, 8) - r * 4 + (th.top >= b.max[2] - 0.05 ? 0.5 : 0);
+    if (!bd || score > bd.score) bd = { score, x, y };
+  }
+  if (bd) { res.directX = +bd.x.toFixed(1); res.directY = +bd.y.toFixed(1); }
+  if (mode === 'stacked' && bd && !cores.length) {
+    // prefer a direct gate for small parts that are thick enough under the sprue
+    const th = thicknessAt(mesh, bd.x, bd.y); if (th && th.t >= 1.5 && part.volume() < 15000 && th.top > zp) res.gateType = 'direct';
+  }
+  return res;
+}
+
+// ---------- build mould ----------
+export function buildMould(M, part, mesh, o) {
+  const { Manifold } = M, b = part.boundingBox(), zp = o.zp, mat = MOULD_MATS[o.mat], keep = [];
+  const K = m => { keep.push(m); return m; };
+  const cyl = (h, r1, r2) => K(Manifold.cylinder(h, r1, r2 ?? r1, 40));
+  // segment cylinder from p to q (3D), radii r1 at p, r2 at q
+  const seg = (p, q, r1, r2) => {
+    const dx = q[0] - p[0], dy = q[1] - p[1], dz = q[2] - p[2], L = Math.hypot(dx, dy, dz);
+    const pitch = Math.acos(Math.max(-1, Math.min(1, dz / L))) / D2R, yaw = Math.atan2(dy, dx) / D2R;
+    return K(cyl(L, r1, r2).rotate([0, pitch, 0]).rotate([0, 0, yaw]).translate(p));
+  };
+  const polys = sectionPolys(part, zp);
+  const ch = [], vents = [], info = { warnings: [] };
+  const sprueR0 = o.sprueD / 2, taper = Math.tan(1.5 * D2R), rr = o.runnerD / 2;
+  const partAbove = zp <= b.min[2] + 0.05, partBelow = zp >= b.max[2] - 0.05;
+  const gz0 = partAbove ? zp : partBelow ? zp - o.gateT : zp - o.gateT / 2;
+  let ext = [b.min[0], b.min[1], b.max[0], b.max[1]]; const grow = (x, y, r) => { ext = [Math.min(ext[0], x - r), Math.min(ext[1], y - r), Math.max(ext[2], x + r), Math.max(ext[3], y + r)]; };
+  let gateDir = [0, -1], gateP = null;
+  if (o.gateType === 'direct' && o.mode === 'stacked') {
+    const th = thicknessAt(mesh, o.directX, o.directY);
+    if (!th) info.warnings.push('Direct gate point is not over the part; move it.');
+    info.direct = { x: o.directX, y: o.directY, zTop: th ? th.top : b.max[2] };
+  } else {
+    if (o.gateAt) {
+      // gate where the user tapped: nearest point on the outer edge of the part at the split line, fed straight from outside
+      let bd = Infinity, bn = [0, -1]; gateP = null;
+      for (const p of polys) { if (sArea(p) <= 0) continue; for (let i = 0; i < p.length; i++) { const a = p[i], c = p[(i + 1) % p.length], ex = c[0] - a[0], ey = c[1] - a[1], L2 = ex * ex + ey * ey; if (!L2) continue;
+        const t = Math.max(0, Math.min(1, ((o.gateAt[0] - a[0]) * ex + (o.gateAt[1] - a[1]) * ey) / L2)), q = [a[0] + ex * t, a[1] + ey * t], d = Math.hypot(q[0] - o.gateAt[0], q[1] - o.gateAt[1]);
+        if (d < bd) { bd = d; gateP = q; const L = Math.sqrt(L2); bn = [ey / L, -ex / L]; } } }
+      if (!gateP) gateP = [0, 0];
+      gateDir = o.mode === 'vice' ? (Math.abs(bn[0]) > Math.abs(bn[1]) ? [Math.sign(bn[0]), 0] : [0, Math.sign(bn[1])]) : bn;
+      // the feed path out to the edge must not cross the part again
+      const far = [gateP[0] + gateDir[0] * 1000, gateP[1] + gateDir[1] * 1000], st = [gateP[0] + gateDir[0] * 0.3, gateP[1] + gateDir[1] * 0.3];
+      if (polys.some(p => p.some((a, i) => segX(st, far, a, p[(i + 1) % p.length])))) info.warnings.push('The feed from that gate spot would cross the part. Tap a spot on the outside edge.');
+    } else {
+      let ang = o.angle; if (o.mode === 'vice') ang = Math.round(ang / 90) * 90 % 360;
+      gateDir = [Math.cos(ang * D2R), Math.sin(ang * D2R)]; if (Math.abs(gateDir[0]) < 1e-9) gateDir[0] = 0; if (Math.abs(gateDir[1]) < 1e-9) gateDir[1] = 0;
+      gateP = support(polys, gateDir[0], gateDir[1]) || [0, 0];
+    }
+    const land = 1.5, sx = gateP[0] + gateDir[0] * (land + o.runnerLen), sy = gateP[1] + gateDir[1] * (land + o.runnerLen);
+    info.sprue = { x: sx, y: sy }; if (o.mode === 'stacked') grow(sx, sy, sprueR0 + 3);
+  }
+  // core insert heads need room around them
+  const cores = (o.cores || []).filter(c => c.on !== false);
+  let zLo = Math.min(b.min[2], zp) - o.roof, zHi = Math.max(b.max[2], zp) + o.roof;
+  for (const c of cores) {
+    c.hs = Math.max(o.coreHead || 12, c.size * 1.5 + 4); const h = c.hs / 2 + 3, a = c.axisPt;
+    if (Math.abs(c.d[2]) > 0.5) grow(a[0], a[1], h);
+    else { if (Math.abs(c.d[0]) > 0.5) { ext[1] = Math.min(ext[1], a[1] - h); ext[3] = Math.max(ext[3], a[1] + h); } else { ext[0] = Math.min(ext[0], a[0] - h); ext[2] = Math.max(ext[2], a[0] + h); } zLo = Math.min(zLo, a[2] - h); zHi = Math.max(zHi, a[2] + h); }
+  }
+  const m = o.wall, X0 = ext[0] - m, Y0 = ext[1] - m, X1 = ext[2] + m, Y1 = ext[3] + m;
+  const Z0 = zLo, Z1 = zHi;
+  // ---- channels ----
+  if (info.direct) {
+    const d = info.direct, z1 = Z1 + 0.1, z0 = d.zTop - 0.3, L = z1 - z0;
+    ch.push(cyl(L, sprueR0 + L * taper, sprueR0).translate([d.x, d.y, z0]));
+    info.sprueTop = [d.x, d.y, Z1]; info.feedLen = L;
+  } else {
+    const land = 1.5, gx = gateP[0], gy = gateP[1], ux = gateDir[0], uy = gateDir[1];
+    const L0 = [gx + ux * land, gy + uy * land];
+    // gate: rectangular land from runner end into the cavity
+    const gl = land + 1.2, gate = K(Manifold.cube([gl, o.gateW, o.gateT])).translate([-1.2, -o.gateW / 2, 0]);
+    ch.push(K(gate.rotate([0, 0, Math.atan2(uy, ux) / D2R])).translate([gx, gy, gz0]));
+    if (o.mode === 'stacked') {
+      const sx = info.sprue.x, sy = info.sprue.y;
+      ch.push(seg([L0[0], L0[1], zp], [sx, sy, zp], rr, rr));
+      ch.push(K(Manifold.sphere(rr, 32)).translate([sx, sy, zp]));
+      const well = 3, zA = Z1 + 0.1, L = zA - (zp - well);
+      ch.push(cyl(L, sprueR0 + L * taper, sprueR0).translate([sx, sy, zp - well]));
+      info.sprueTop = [sx, sy, Z1]; info.feedLen = L + o.runnerLen;
+    } else {
+      // vice: sprue runs in the parting plane from the block edge to the gate
+      const edge = ux > 0.5 ? X1 : ux < -0.5 ? X0 : null, edgeY = uy > 0.5 ? Y1 : uy < -0.5 ? Y0 : null;
+      const ex = edge !== null ? edge + ux * 0.1 : L0[0], ey = edgeY !== null ? edgeY + uy * 0.1 : L0[1];
+      const L = Math.hypot(ex - L0[0], ey - L0[1]);
+      ch.push(seg([ex, ey, zp], [L0[0], L0[1], zp], sprueR0, Math.max(rr, sprueR0 + L * taper)));
+      info.sprueTop = [ex, ey, zp]; info.feedLen = L;
+    }
+    // vents on the other three sides
+    if (o.vents) for (const k of [1, 2, 3]) {
+      const a = Math.atan2(uy, ux) + k * Math.PI / 2, vx = Math.round(Math.cos(a)), vy = Math.round(Math.sin(a)), p = support(polys, Math.cos(a), Math.sin(a)); if (!p) continue;
+      if (cores.some(c => Math.abs(c.d[2]) < 0.5 && c.d[0] * Math.cos(a) + c.d[1] * Math.sin(a) > 0.7)) continue;
+      const len = vx > 0 ? X1 - p[0] : vx < 0 ? p[0] - X0 : vy > 0 ? Y1 - p[1] : p[1] - Y0;
+      vents.push(K(K(Manifold.cube([len + 2, 4, o.ventD + 0.001])).translate([-1, -2, -o.ventD]).rotate([0, 0, Math.atan2(vy, vx) / D2R])).translate([p[0], p[1], zp]));
+    }
+  }
+  // nozzle seat
+  if (o.seat === 'cone' && o.seatD > o.sprueD) {
+    const [sx, sy, sz] = info.sprueTop, h = (o.seatD - o.sprueD) / 2 / Math.tan(o.seatAngle / 2 * D2R);
+    let c = cyl(h + 0.01, o.sprueD / 2, o.seatD / 2);
+    if (o.mode === 'vice' && !info.direct) { const ux = gateDir[0], uy = gateDir[1]; c = K(c.rotate([0, 90, 0])).rotate([0, 0, Math.atan2(uy, ux) / D2R]); c = K(c).translate([sx - ux * (h + 0.1), sy - uy * (h + 0.1), sz]); }
+    else c = K(c).translate([sx, sy, sz - h + 0.01]);
+    ch.push(K(c));
+  }
+  // ---- pins / bolts ----
+  const off = Math.max(6, m * 0.5), corners = [[X0 + off, Y0 + off], [X1 - off, Y0 + off], [X1 - off, Y1 - off], [X0 + off, Y1 - off]];
+  const clear = (x, y, r) => {
+    if (x + r > ext[0] - 2 && x - r < ext[2] + 2 && y + r > ext[1] - 2 && y - r < ext[3] + 2) return false;
+    if (info.sprue && o.mode === 'stacked') { const L = [gateP[0], gateP[1]], S = [info.sprue.x, info.sprue.y]; if (distSeg([x, y], L, S) < r + rr + 3) return false; }
+    if (o.mode === 'vice' && gateP) { const S = info.sprueTop; if (distSeg([x, y], [gateP[0], gateP[1]], [S[0], S[1]]) < r + rr + 3) return false; }
+    if (gateP && o.vents) for (const k of [1, 2, 3]) { const a = Math.atan2(gateDir[1], gateDir[0]) + k * Math.PI / 2, p = support(polys, Math.cos(a), Math.sin(a)); if (p && distSeg([x, y], p, [p[0] + Math.cos(a) * 500, p[1] + Math.sin(a) * 500]) < r + 4) return false; }
+    for (const c of cores) { if (Math.abs(c.d[2]) > 0.5) continue; const a = c.axisPt, w = c.hs / 2 + r + 3;
+      if (Math.abs(c.d[0]) > 0.5) { if (Math.abs(y - a[1]) < w && (c.d[0] > 0 ? x > a[0] : x < a[0])) return false; }
+      else if (Math.abs(x - a[0]) < w && (c.d[1] > 0 ? y > a[1] : y < a[1])) return false; }
+    return true;
+  };
+  const pinR = 3, pinH = Math.min(8, o.roof * 0.7), pinsA = [], pinsB = [];
+  let pinPos = [], boltPos = [];
+  // one pin is shifted so the halves only fit together one way
+  const asym = [[X0 + off, Y0 + off], [X1 - off, Y0 + off], [X1 - off - 5, Y1 - off], [X0 + off, Y1 - off]];
+  if (o.bolts) {
+    pinPos = [asym[0], asym[2], asym[1], asym[3]].filter(c => clear(c[0], c[1], pinR)).slice(0, 2);
+    boltPos = corners.filter(c => !pinPos.some(p => Math.hypot(p[0] - c[0], p[1] - c[1]) < 12) && clear(c[0], c[1], 3.5));
+  } else pinPos = asym.filter(c => clear(c[0], c[1], pinR)).slice(0, 3);
+  if (pinPos.length < 2) info.warnings.push('Not enough room for alignment pins; increase wall margin.');
+  for (const [x, y] of pinPos) {
+    if (mat.pins === 'printed') {
+      pinsB.push(K(Manifold.union([cyl(pinH - 1, pinR), K(cyl(1.01, pinR, pinR - 0.8).translate([0, 0, pinH - 1]))])).translate([x, y, zp - 0.01]));
+      pinsA.push(cyl(pinH + 0.5, pinR + o.pinClear).translate([x, y, zp - 0.01]));
+    } else {
+      const dh = Math.min(10, o.roof - 2);
+      pinsA.push(cyl(dh, pinR).translate([x, y, zp - 0.01])); pinsB.push(cyl(dh, pinR).translate([x, y, zp - dh + 0.01]));
+    }
+  }
+  const bolts = boltPos.map(([x, y]) => cyl(Z1 - Z0 + 2, 2.75).translate([x, y, Z0 - 1]));
+  // pry slots at two opposite corners
+  const pry = o.pry ? [[X0, Y0], [X1, Y1]].map(([x, y]) => K(K(Manifold.cube([10, 10, 3], true)).rotate([0, 0, 45])).translate([x, y, zp])) : [];
+  // ---- assemble ----
+  const chan = ch.length ? K(Manifold.union(ch)) : null;
+  // ---- core inserts: shank fills the bore, square head locks into a pocket split across both halves ----
+  const coreSolids = [], corePockets = [], coreOut = [];
+  const faceT = d => d[0] > .5 ? X1 : d[0] < -.5 ? -X0 : d[1] > .5 ? Y1 : d[1] < -.5 ? -Y0 : d[2] > .5 ? Z1 : -Z0;
+  const ordered = [...cores].sort((p, q) => (q.paired ? 1 : 0) - (p.paired ? 1 : 0));
+  for (const c of ordered) {
+    const tf = faceT(c.d), wallAlong = tf - c.top; let P = Math.min(8, wallAlong - 4);
+    if (P < 3) { P = Math.max(1.5, wallAlong - 1.5); info.warnings.push(`Insert ${c.name}: wall is thin for its head pocket; increase the side wall.`); }
+    const inv = c.rot.map(v => -v), cs = K(new M.CrossSection([c.poly]));
+    const hz = tf - P, grip = o.coreGrip ?? 10, clr = o.coreClr ?? 0.15;
+    const shank = K(K(cs.extrude(hz - c.zIn + 0.02)).translate([0, 0, c.zIn - 0.01]));
+    const head = K(K(Manifold.cube([c.hs, c.hs, P + grip])).translate([c.cx - c.hs / 2, c.cy - c.hs / 2, hz]));
+    const solidR = K(Manifold.union([shank, head]));
+    const off = K(cs.offset(clr, 'Round'));
+    const pk = K(Manifold.union([K(K(off.extrude(hz - c.top + 1.02)).translate([0, 0, c.top - 1])), K(K(Manifold.cube([c.hs + 2 * clr, c.hs + 2 * clr, P + grip + 1 + clr])).translate([c.cx - c.hs / 2 - clr, c.cy - c.hs / 2 - clr, hz - clr]))]));
+    const solid = K(K(solidR.rotate(inv)).subtract(part));
+    let fin = solid; for (const q of coreSolids) fin = K(fin.subtract(q));
+    coreSolids.push(fin); corePockets.push(K(solidR.rotate(inv)), K(pk.rotate(inv)));
+    coreOut.push({ name: c.name, d: c.d, rot: c.rot, mesh: meshOf(fin), vol: fin.volume(), hs: c.hs });
+    // keep-out zone 0.8 mm around the insert: sprue, runner, gate and vents must stay out of it
+    if (chan || vents.length) {
+      const ko = K(K(K(K(cs.offset(0.8, 'Round')).extrude(tf + grip - c.zIn + 0.8)).translate([0, 0, c.zIn - 0.8])).rotate(inv));
+      const hitC = chan ? K(chan.intersect(ko)).volume() : 0;
+      if (hitC > 0.01) info.warnings.push(`Sprue or runner runs into insert ${c.name}. Move the gate (or use a side gate).`);
+      if (vents.length) { const hv = K(K(Manifold.union(vents)).intersect(ko)).volume(); if (hv > 0.001) info.warnings.push(`A vent crosses insert ${c.name}.`); }
+    }
+  }
+  const A0 = K(Manifold.cube([X1 - X0, Y1 - Y0, Z1 - zp])).translate([X0, Y0, zp]);
+  const B0 = K(Manifold.cube([X1 - X0, Y1 - Y0, zp - Z0])).translate([X0, Y0, Z0]);
+  const cutA = [part, ...corePockets, ...(chan ? [chan] : []), ...bolts, ...pry, ...(mat.pins === 'printed' ? pinsA : pinsA)];
+  const cutB = [part, ...corePockets, ...(chan ? [chan] : []), ...vents, ...bolts, ...pry, ...(mat.pins === 'printed' ? [] : pinsB)];
+  let A = A0.subtract(K(Manifold.union(cutA)));
+  let B = B0.subtract(K(Manifold.union(cutB)));
+  if (mat.pins === 'printed' && pinsB.length) { const t = B; B = B.add(K(Manifold.union(pinsB))); t.delete(); }
+  const feedVol = chan ? (() => { const c = chan.subtract(part), v = c.volume(); c.delete(); return v; })() : 0;
+  info.block = { x0: X0, y0: Y0, z0: Z0, x1: X1, y1: Y1, z1: Z1, w: X1 - X0, d: Y1 - Y0, h: Z1 - Z0 };
+  info.partVol = part.volume(); info.feedVol = feedVol; info.gateP = gateP; info.gateDir = gateDir; info.pins = pinPos.length; info.bolts = boltPos.length;
+  // press orientation dims
+  if (o.mode === 'vice' && gateP) { const alongX = Math.abs(gateDir[0]) > 0.5; info.press = { h: alongX ? X1 - X0 : Y1 - Y0, w: alongX ? Y1 - Y0 : X1 - X0, d: Z1 - Z0 }; }
+  else info.press = { h: Z1 - Z0, w: X1 - X0, d: Y1 - Y0 };
+  const chanMesh = chan ? meshOf(chan) : null;
+  for (const k of keep) { try { k.delete(); } catch (e) { } }
+  info.cores = coreOut.length;
+  return { A, B, info, chanMesh, cores: coreOut };
+}
+function segX(p1, p2, p3, p4) { const d = (p2[0] - p1[0]) * (p4[1] - p3[1]) - (p2[1] - p1[1]) * (p4[0] - p3[0]); if (Math.abs(d) < 1e-12) return false; const t = ((p3[0] - p1[0]) * (p4[1] - p3[1]) - (p3[1] - p1[1]) * (p4[0] - p3[0])) / d, u = ((p3[0] - p1[0]) * (p2[1] - p1[1]) - (p3[1] - p1[1]) * (p2[0] - p1[0])) / d; return t > 0 && t < 1 && u >= 0 && u <= 1; }
+function distSeg(p, a, b) { const dx = b[0] - a[0], dy = b[1] - a[1], l = dx * dx + dy * dy; let t = l ? ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l : 0; t = Math.max(0, Math.min(1, t)); return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy); }
+
+// ---------- export ----------
+export function stlBinary(mesh, flip) {
+  const { vert: v, tri: t } = mesh, n = t.length / 3, buf = new ArrayBuffer(84 + n * 50), dv = new DataView(buf);
+  let zmin = Infinity, zmax = -Infinity; for (let i = 2; i < v.length; i += 3) { zmin = Math.min(zmin, v[i]); zmax = Math.max(zmax, v[i]); }
+  const P = i => flip ? [v[i], -v[i + 1], zmax - v[i + 2]] : [v[i], v[i + 1], v[i + 2] - zmin];
+  dv.setUint32(80, n, true);
+  for (let i = 0; i < n; i++) {
+    const a = P(t[i * 3] * 3), b = P(t[i * 3 + 1] * 3), c = P(t[i * 3 + 2] * 3), o = 84 + i * 50;
+    const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], wx = c[0] - a[0], wy = c[1] - a[1], wz = c[2] - a[2];
+    let nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx; const l = Math.hypot(nx, ny, nz) || 1;
+    [nx / l, ny / l, nz / l, ...a, ...b, ...c].forEach((x, k) => dv.setFloat32(o + k * 4, x, true));
+  }
+  return buf;
+}
+
+// ---------- core inserts (loose cores for bores, e.g. a coolant tee) ----------
+// only bores across the opening direction need loose inserts; holes along it are formed by the halves
+const DIRS = [{ n: '+X', d: [1, 0, 0], r: [0, -90, 0] }, { n: '−X', d: [-1, 0, 0], r: [0, 90, 0] }, { n: '+Y', d: [0, 1, 0], r: [90, 0, 0] }, { n: '−Y', d: [0, -1, 0], r: [-90, 0, 0] }];
+const sArea = q => q.reduce((a, v, i) => { const w = q[(i + 1) % q.length]; return a + v[0] * w[1] - w[0] * v[1]; }, 0) / 2;
+function centroid(q) { let cx = 0, cy = 0, A = 0; q.forEach((v, i) => { const w = q[(i + 1) % q.length], c = v[0] * w[1] - w[0] * v[1]; A += c; cx += (v[0] + w[0]) * c; cy += (v[1] + w[1]) * c; }); return [cx / (3 * A), cy / (3 * A)]; }
+function pip(p, q) { let ins = false; for (let i = 0, j = q.length - 1; i < q.length; j = i++) { const a = q[i], b = q[j]; if ((a[1] > p[1]) !== (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]) ins = !ins; } return ins; }
+function polyDist(p, q) { let m = Infinity; for (let i = 0, j = q.length - 1; i < q.length; j = i++) m = Math.min(m, distSeg(p, q[j], q[i])); return m; }
+export function rotPoint(r, p) { const [x, y, z] = p; if (r[0]) { const c = Math.cos(r[0] * D2R), s = Math.sin(r[0] * D2R); return [x, y * c - z * s, y * s + z * c]; } if (r[1]) { const c = Math.cos(r[1] * D2R), s = Math.sin(r[1] * D2R); return [x * c + z * s, y, -x * s + z * c]; } return [x, y, z]; }
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+export function findCores(M, part) {
+  const out = [];
+  for (const D of DIRS) {
+    const r = part.rotate(D.r), rb = r.boundingBox(), ext = rb.max[2] - rb.min[2], dz = Math.min(0.8, ext * 0.03);
+    const cs = r.slice(rb.max[2] - dz), polys = cs.toPolygons(); cs.delete();
+    let rm = null, k = 0;
+    for (const poly of polys) {
+      const a = sArea(poly); if (a >= 0 || -a < 3) continue;
+      const [cx, cy] = centroid(poly); if (!pip([cx, cy], poly)) continue;
+      rm = rm || meshOf(r);
+      const hits = zHits(rm, cx, cy).filter(z => z < rb.max[2] - dz - 1e-3);
+      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity; for (const v of poly) { x0 = Math.min(x0, v[0]); x1 = Math.max(x1, v[0]); y0 = Math.min(y0, v[1]); y1 = Math.max(y1, v[1]); }
+      out.push({ name: D.n + (k ? ' ' + (k + 1) : ''), key: D.n + k, d: D.d, rot: D.r, poly: poly.map(v => [v[0], v[1]]).reverse(), cx, cy, top: rb.max[2], zEnd: hits.length ? hits[0] : null, zMin: rb.min[2], size: Math.max(x1 - x0, y1 - y0) });
+      k++;
+    }
+    r.delete();
+  }
+  for (const c of out) { c.zIn = c.zEnd ?? c.zMin; c.axisPt = rotPoint(c.rot.map(v => -v), [c.cx, c.cy, c.top]); }
+  // opposite through-bores: two inserts meeting where a cross bore joins, else in the middle
+  for (const c of out) {
+    if (c.zEnd !== null || c.paired) continue;
+    const o = out.find(q => q !== c && q.zEnd === null && !q.paired && dot(q.d, c.d) < -0.9 && (() => { const v = [0, 1, 2].map(i => c.axisPt[i] - q.axisPt[i]), t = dot(v, c.d); return Math.hypot(...v.map((x, i) => x - t * c.d[i])) < 1; })());
+    if (!o) continue;
+    let s = (c.top - o.top) / 2;
+    const x = out.find(q => q !== c && q !== o && Math.abs(dot(q.d, c.d)) < 0.5); if (x) s = dot(x.axisPt, c.d);
+    c.zIn = s; o.zIn = -s; c.paired = o.paired = true;
+  }
+  return out;
+}
+export function inCores(cores, p, m = 0) {
+  for (const k of cores) { const q = rotPoint(k.rot, p); if (q[2] < k.zIn - m || q[2] > k.top + 50) continue; if (pip([q[0], q[1]], k.poly) || (m > 0 && polyDist([q[0], q[1]], k.poly) < m)) return true; }
+  return false;
+}
+export function coreMask(mesh, cores, on) {
+  const { vert: v, tri: t } = mesh, n = t.length / 3, mask = new Uint8Array(n); if (!cores.length) return mask;
+  const act = cores.filter(c => !on || on(c));
+  for (let i = 0; i < n; i++) {
+    const a = t[i * 3] * 3, b = t[i * 3 + 1] * 3, c = t[i * 3 + 2] * 3, p = [(v[a] + v[b] + v[c]) / 3, (v[a + 1] + v[b + 1] + v[c + 1]) / 3, (v[a + 2] + v[b + 2] + v[c + 2]) / 3];
+    for (const k of act) { const q = rotPoint(k.rot, p); if (q[2] < k.zIn - 0.3 || q[2] > k.top + 0.5) continue; if (pip([q[0], q[1]], k.poly) || polyDist([q[0], q[1]], k.poly) < 0.4) { mask[i] = 1; break; } }
+  }
+  return mask;
+}
+
+// ---------- sample part: cap with boss, hole and tab, straight walls (no draft) ----------
+export function sampleTee(M) {
+  const { Manifold } = M, k = [], K = m => { k.push(m); return m; };
+  const run = K(Manifold.cylinder(64, 8, 8, 64, true).rotate([0, 90, 0])), br = K(Manifold.cylinder(34, 8, 8, 64).rotate([-90, 0, 0]));
+  const rb = K(Manifold.cylinder(70, 5.5, 5.5, 48, true).rotate([0, 90, 0])), bb = K(Manifold.cylinder(40, 5.5, 5.5, 48).rotate([-90, 0, 0]));
+  const barbs = [];
+  for (const s of [-1, 1]) for (const x of [22, 27]) barbs.push(K(K(Manifold.cylinder(4, 9.2, 8, 64).rotate([0, s * 90, 0])).translate([s * x, 0, 0])));
+  for (const y of [24, 29]) barbs.push(K(K(Manifold.cylinder(4, 9.2, 8, 64).rotate([-90, 0, 0])).translate([0, y, 0])));
+  const body = K(Manifold.union([run, br, ...barbs])), r = body.subtract(K(Manifold.union([rb, bb])));
+  for (const m of k) m.delete(); return r;
+}
+export function samplePart(M) {
+  const { Manifold } = M, k = [];
+  const K = m => { k.push(m); return m; };
+  const outer = K(Manifold.cylinder(14, 20, 20, 96)), inner = K(Manifold.cylinder(12, 18, 18, 96).translate([0, 0, -0.01]));
+  const boss = K(Manifold.cylinder(8.5, 4, 4, 48).translate([0, 0, 3.6])), hole = K(Manifold.cylinder(20, 1.5, 1.5, 32).translate([0, 0, -1]));
+  const tab = K(Manifold.cube([12, 8, 2]).translate([18, -4, 12]));
+  const tabHole = K(Manifold.cylinder(4, 1.6, 1.6, 32).translate([26, 0, 11]));
+  const cup = K(outer.subtract(inner)), u = K(Manifold.union([cup, boss, tab]));
+  const r = u.subtract(K(Manifold.union([hole, tabHole])));
+  for (const m of k) m.delete();
+  return r;
+}

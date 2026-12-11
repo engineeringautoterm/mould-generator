@@ -1,0 +1,429 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect x=%224%22 y=%226%22 width=%2224%22 height=%2210%22 rx=%222%22 fill=%22%23e0a030%22/%3E%3Crect x=%224%22 y=%2217%22 width=%2224%22 height=%2210%22 rx=%222%22 fill=%22%23c98a20%22/%3E%3Crect x=%2214%22 y=%222%22 width=%224%22 height=%2216%22 fill=%22%231f73d9%22/%3E%3C/svg%3E"><style>body{margin:0}[hidden]{display:none!important}</style></head><body><title>Mould Generator</title>
+<meta name="claude:search" content="Browser tool that turns a part STL into a two-half injection mould for the HoliPress 38 or the Injection Mini V2 desktop injection machines. You load a part, pick machine, mould material and plastic, and it finds the parting plane, checks draft and undercuts, places sprue, runner, gate, vents and pins, then exports both halves as STL. A 3D mould designer or mold maker like a simplified mould-design CAD add-in.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE work tool, quiet and exact
+   IDEA a mould shop's setup sheet next to the press: three steps, then the readout
+   PICTURE the mould itself, live in 3D, halves pulled apart, plastic shot inside
+   COLOUR white, ink, prussian blue for actions, amber resin or aluminium grey, carmine for problems
+   TYPE Instrument Sans throughout
+   LAYOUT laptop: 360px step panel left, 3D view fills the rest with readout strip under it; phone: view on top, steps below */
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0f1217);--ink:light-dark(#10131a,#e8eaef);--mut:light-dark(#5a6272,#9aa3b2);--line:light-dark(#dfe3ea,#2a303b);--sheet:light-dark(#f3f5f8,#161a21);--acc:light-dark(#0b4f8a,#6aa6e0);--accbg:light-dark(#e6eef7,#18263a);--bad:light-dark(#c1121f,#ff5c63);--warn:light-dark(#b35c00,#f0a040);--ok:light-dark(#1d7a46,#5fcf8c);--view:light-dark(#eef1f5,#12161c)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 "Instrument Sans",system-ui,sans-serif;overflow-x:clip}
+.app{display:grid;grid-template-columns:360px minmax(0,1fr);height:100%}
+.panel{overflow-y:auto;border-right:1px solid var(--line);padding:18px max(18px,env(safe-area-inset-left,0px)) 28px 18px}
+h1{font-size:24px;line-height:1.1;margin:0 0 4px;letter-spacing:-.01em}
+.lead{color:var(--mut);margin:0 0 16px;font-size:14px}
+.step{border-top:1px solid var(--line);padding:14px 0}
+.step h2{font-size:15px;margin:0 0 10px;display:flex;gap:8px;align-items:center}
+.step h2 i{font-style:normal;width:22px;height:22px;border-radius:50%;background:var(--acc);color:var(--bg);display:grid;place-items:center;font-size:12px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px}
+.seg{display:flex;border:1px solid var(--line);border-radius:10px;padding:2px;gap:2px;width:100%}
+.seg button{flex:1;border:0;background:none;color:var(--ink);font:inherit;font-size:14px;padding:8px 6px;border-radius:8px;cursor:pointer;min-height:38px}
+.seg button[aria-pressed=true]{background:var(--accbg);color:var(--acc);font-weight:600}
+.btn{border:1px solid var(--line);background:var(--bg);color:var(--ink);font:inherit;font-size:14px;padding:8px 12px;border-radius:9px;cursor:pointer;min-height:38px}
+.btn:hover{border-color:var(--acc)}
+.btn.pri{background:var(--acc);border-color:var(--acc);color:var(--bg);font-weight:600}
+.btn.on{background:var(--accbg);border-color:var(--acc);color:var(--acc)}
+.drop{display:block;border:1.5px dashed var(--line);border-radius:12px;padding:14px;text-align:center;color:var(--mut);font-size:14px;cursor:pointer}
+.drop.hot{border-color:var(--acc);background:var(--accbg)}
+.drop b{color:var(--ink)}
+label.f{display:grid;grid-template-columns:minmax(0,1fr) 120px;gap:8px;align-items:center;font-size:14px;margin-bottom:6px}
+label.f span small{color:var(--acc);font-size:12px;margin-left:6px}
+input[type=number],select{font:inherit;font-size:16px;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);width:100%}
+input[type=range]{width:100%;accent-color:var(--acc)}
+.chk{display:flex;gap:8px;align-items:center;font-size:14px;margin-bottom:6px}
+details{margin-top:6px}
+summary{cursor:pointer;color:var(--acc);font-size:14px;padding:4px 0}
+.msg{font-size:14px;border-radius:10px;padding:10px 12px;margin:6px 0;background:var(--sheet)}
+.msg.warn{color:var(--warn)}.msg.bad{color:var(--bad)}.msg.ok{color:var(--ok)}
+.msg b{color:var(--ink)}
+.meta{color:var(--mut);font-size:13px}
+.main{display:grid;grid-template-rows:minmax(0,1fr) auto;min-height:0}
+.view{position:relative;background:var(--view);min-height:0}
+.view canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;-webkit-user-select:none;user-select:none}
+.vt{position:absolute;top:12px;left:12px;right:12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;pointer-events:none}
+.vt>*{pointer-events:auto}
+.vt .seg{width:auto;background:var(--bg)}
+.vt .seg button{flex:none;padding:6px 12px;min-height:34px}
+.ex{display:flex;gap:8px;align-items:center;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:4px 10px;font-size:13px}
+.ex input{width:110px}
+.key{position:absolute;left:12px;bottom:12px;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:6px 10px;font-size:12px;display:flex;gap:12px;flex-wrap:wrap}
+.key em{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+.busy{position:absolute;right:12px;bottom:12px;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:6px 10px;font-size:13px}
+.hint{position:absolute;left:50%;bottom:56px;transform:translateX(-50%);max-width:calc(100% - 24px);text-align:center;background:var(--acc);color:var(--bg);padding:6px 12px;border-radius:9px;font-size:14px}
+.out{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-top:1px solid var(--line);padding-left:max(18px,env(safe-area-inset-left,0px));padding-right:max(18px,env(safe-area-inset-right,0px))}
+.out>div{padding:12px 14px 14px 0;border-right:1px solid var(--line);margin-right:14px}
+.out>div:last-child{border-right:0;margin-right:0}
+.out h3{margin:0 0 4px;font-size:13px;color:var(--mut);font-weight:500}
+.big{font-size:24px;font-weight:600;font-variant-numeric:tabular-nums;line-height:1.1;white-space:nowrap}
+.gauge{height:8px;border-radius:9px;background:var(--line);margin:8px 0 4px;position:relative;overflow:hidden}
+.gauge i{position:absolute;left:0;top:0;bottom:0;background:var(--acc);border-radius:9px}
+.dl{display:grid;gap:6px}
+.dl .btn{text-align:left}
+@media(max-width:900px){.app{grid-template-columns:1fr;height:auto}.main{order:-1;grid-template-rows:62svh auto}.panel{border-right:0;padding-right:max(18px,env(safe-area-inset-right,0px))}.out{grid-template-columns:1fr 1fr}.out>div:nth-child(2){border-right:0;margin-right:0}html,body{height:auto}}
+@media(max-width:480px){.out{grid-template-columns:1fr}.out>div{border-right:0;margin-right:0;border-bottom:1px solid var(--line)}.ex input{width:80px}}
+</style>
+<div class="app">
+  <aside class="panel">
+    <h1>Mould generator</h1>
+    <p class="lead">Load a part, pick the press and mould type, download both halves.</p>
+
+    <section class="step"><h2><i>1</i>Part</h2>
+      <label class="drop" id="drop" for="file"><b>Drop an STL or STEP file</b> or tap to choose<br><span id="pname" class="meta">Showing sample part: cap with boss and tab</span></label>
+      <input type="file" id="file" accept=".stl,.step,.stp" hidden>
+      <div class="row" style="margin-top:8px">
+        <select id="units" style="width:auto"><option value="1">mm</option><option value="10">cm</option><option value="25.4">inch</option></select>
+        <button class="btn" id="orAuto">Auto orient</button>
+        <button class="btn" id="orTurn">Turn 90°</button>
+        <select id="sample" style="width:auto" aria-label="Sample part"><option value="">Samples…</option><option value="cap">Cap with boss</option><option value="tee">Coolant tee</option></select>
+      </div>
+      <div class="meta" id="psize"></div>
+    </section>
+
+    <section class="step"><h2><i>2</i>Press and mould</h2>
+      <div class="seg" id="mach" style="margin-bottom:8px"><button data-v="hp38">HoliPress 38</button><button data-v="mini">Injection Mini V2</button></div>
+      <div class="seg" id="mat" style="margin-bottom:8px"><button data-v="sla">SLA print</button><button data-v="alu">Aluminium</button></div>
+      <div class="seg" id="mode" style="margin-bottom:8px"><button data-v="vice" title="Mould stands with the split line vertical; nozzle sits on the split line">Sprue on split line</button><button data-v="stacked" title="Halves stacked; sprue drops through the top half">Sprue through top</button></div>
+      <label class="f"><span>Plastic</span><select id="plastic"></select></label>
+    </section>
+
+    <section class="step"><h2><i>3</i>Draft, inserts and feed</h2>
+      <div id="draftMsg"></div>
+      <div class="seg" id="draftMode" style="margin-bottom:8px"><button data-v="none">No draft added</button><button data-v="auto">Auto</button><button data-v="custom">Custom</button></div>
+      <div id="draftCustom" hidden><label class="f"><span>Draft angle, °</span><input type="number" id="draftDeg" min="0.25" max="5" step="0.25" value="1.5"></label></div>
+      <div id="coreMsg"></div>
+      <div id="feedMsg" class="msg"></div>
+      <div class="row"><button class="btn" id="feedReset">Reset gate to auto</button><span class="meta">Use Place gate in the 3D view to choose a spot.</span></div>
+      <details id="adj"><summary>Adjust gate and runner</summary>
+        <div class="seg" id="gateType" style="margin:6px 0 8px"><button data-v="direct">Direct gate</button><button data-v="side">Side gate + runner</button></div>
+        <div id="feedFields"></div>
+      </details>
+    </section>
+
+    <section class="step"><h2><i>4</i>Download</h2>
+      <div class="dl">
+        <button class="btn pri" id="dlA">Half A (nozzle side) STL</button>
+        <button class="btn pri" id="dlB">Half B STL</button>
+        <div class="dl" id="dlCores"></div>
+        <button class="btn" id="dlP">Moulded part STL (with draft and shrinkage)</button>
+      </div>
+      <p class="meta" id="dlStatus">Halves are exported parting face up, in mm.</p>
+      <details><summary>More settings</summary>
+        <div id="advFields" style="margin-top:6px"></div>
+        <label class="chk"><input type="checkbox" id="vents" checked>Vents on the parting face</label>
+        <label class="chk"><input type="checkbox" id="bolts">Bolt holes (M5)</label>
+        <label class="chk"><input type="checkbox" id="pry" checked>Pry slots at two corners</label>
+        <p class="meta" id="machNote"></p>
+      </details>
+    </section>
+  </aside>
+
+  <main class="main">
+    <div class="view" id="view">
+      <div class="vt">
+        <div class="seg" id="show"><button data-v="check">Part check</button><button data-v="mould">Mould</button><button data-v="cut">Cut view</button></div>
+        <label class="ex">Open<input type="range" id="explode" min="0" max="1" step="0.01" value="0.45"></label>
+        <button class="btn" id="fitv" style="min-height:34px;padding:6px 12px">Fit view</button>
+        <button class="btn pri" id="pick" style="min-height:34px;padding:6px 14px">Place gate</button>
+      </div>
+      <div class="key" id="key"></div>
+      <div class="busy" id="busy">Loading geometry engine…</div>
+      <div class="hint" id="hint" hidden>Tap the part where the gate should go</div>
+    </div>
+    <div class="out">
+      <div><h3>Shot</h3><div class="big" id="shot">–</div><div class="gauge"><i id="shotBar"></i></div><div class="meta" id="shotMeta"></div></div>
+      <div><h3>Mould block</h3><div class="big" id="block">–</div><div class="meta" id="blockMeta"></div></div>
+      <div><h3>Fits the press</h3><div class="big" id="fit">–</div><div class="meta" id="fitMeta"></div></div>
+      <div><h3>Checks</h3><div id="checks" class="meta"></div></div>
+    </div>
+  </main>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script type="module">
+import Module from './manifold.js';
+import * as C from './core.js';
+const $ = id => document.getElementById(id);
+const DENS = { PP: .9, HDPE: .95, LDPE: .92, ABS: 1.05, PS: 1.05, PA6: 1.13, POM: 1.41, TPU: 1.2, PLA: 1.24, PETG: 1.27 };
+const S = { mach: 'mini', mat: 'sla', mode: null, plastic: 'PP', units: 1, orient: 0, draft: 'none', draftDeg: 1.5, show: 'mould',
+  over: {}, adv: {}, vents: true, bolts: null, pry: true, picking: false, name: 'sample', coreOff: {} };
+let M, base = null, res = null, part = null, partMesh = null, autoF = null, zpAuto = 0;
+
+// ---------- three ----------
+const view = $('view'), renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.localClippingEnabled = true; renderer.setPixelRatio(Math.min(2, devicePixelRatio)); view.prepend(renderer.domElement);
+const scene = new THREE.Scene(), cam = new THREE.PerspectiveCamera(35, 1, 1, 5000);
+cam.up.set(0, 0, 1); // must be set before the controls are made, or they orbit around the wrong axis
+const ctl = new THREE.OrbitControls(cam, renderer.domElement);
+ctl.enableDamping = true; ctl.dampingFactor = 0.12; ctl.rotateSpeed = 0.9; ctl.screenSpacePanning = true; ctl.minDistance = 10; ctl.maxDistance = 3000;
+renderer.domElement.addEventListener('contextmenu', e => e.preventDefault());
+scene.add(new THREE.HemisphereLight(0xffffff, 0x8090a0, 0.75)); const sun = new THREE.DirectionalLight(0xffffff, 0.75); sun.position.set(1, -1.4, 2); scene.add(sun);
+const fill = new THREE.DirectionalLight(0xffffff, 0.3); fill.position.set(-1, 1, -0.5); scene.add(fill);
+const grp = new THREE.Group(); scene.add(grp);
+const clip = new THREE.Plane(new THREE.Vector3(1, 0, 0), 0);
+function fit() { const w = view.clientWidth, h = view.clientHeight; renderer.setSize(w, h, false); cam.aspect = w / h; cam.updateProjectionMatrix(); }
+new ResizeObserver(fit).observe(view);
+(function loop() { ctl.update(); if (S.show === 'cut' && clip.distanceToPoint(cam.position) > 0) clip.negate(); renderer.render(scene, cam); requestAnimationFrame(loop); })();
+const geo = (mesh, cols) => {
+  const { vert: v, tri: t } = mesh, n = t.length, p = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) { p[i * 3] = v[t[i] * 3]; p[i * 3 + 1] = v[t[i] * 3 + 1]; p[i * 3 + 2] = v[t[i] * 3 + 2]; }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(p, 3)); if (cols) g.setAttribute('color', new THREE.BufferAttribute(cols, 3)); g.computeVertexNormals(); return g;
+};
+const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const CLS = [[0.56, 0.64, 0.73], [0.95, 0.78, 0.2], [0.98, 0.5, 0.08], [0.85, 0.1, 0.15], [0.48, 0.3, 1]];
+
+// ---------- UI wiring ----------
+function seg(id, key, cb) {
+  const el = $(id), set = () => el.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.v === S[key])));
+  el.addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; S[key] = b.dataset.v; set(); cb && cb(); });
+  return set;
+}
+const segs = [seg('mach', 'mach', () => { S.over = {}; S.adv = {}; schedule(2); }), seg('mat', 'mat', () => { S.adv = {}; schedule(2); }), seg('mode', 'mode', () => { S.over = {}; schedule(2); }),
+  seg('draftMode', 'draft', () => { $('draftCustom').hidden = S.draft !== 'custom'; schedule(1); }), seg('show', 'show', () => draw()),
+  seg('gateType', 'gate', () => { S.over.gateType = S.gate; schedule(3); })];
+const syncSegs = () => segs.forEach(f => f());
+$('plastic').innerHTML = Object.entries(C.PLASTICS).map(([k, v]) => `<option value="${k}">${k} (${v} %)</option>`).join('');
+$('plastic').onchange = e => { S.plastic = e.target.value; delete S.adv.shrink; schedule(1); };
+$('units').onchange = e => { S.units = +e.target.value; schedule(0); };
+$('draftDeg').oninput = e => { S.draftDeg = +e.target.value || 0; schedule(1); };
+$('orAuto').onclick = () => { S.orient = C.autoOrient(M, scaled()); delete S.adv.zp; S.over = {}; schedule(0); };
+$('orTurn').onclick = () => { S.orient = (S.orient + 1) % C.ORIENTS.length; delete S.adv.zp; S.over = {}; schedule(0); };
+$('sample').onchange = e => { const v = e.target.value; e.target.value = ''; if (v === 'cap') setBase(C.samplePart(M), 'sample'); if (v === 'tee') { setBase(C.sampleTee(M), 'sample tee'); } };
+$('explode').oninput = () => place();
+$('fitv').onclick = () => { draw.fitted = false; draw(true); };
+$('feedReset').onclick = () => { S.over = {}; schedule(3); };
+for (const k of ['vents', 'pry']) $(k).onchange = e => { S[k] = e.target.checked; schedule(3); };
+$('bolts').onchange = e => { S.bolts = e.target.checked; schedule(3); };
+$('pick').onclick = () => { if (S.picking) return endPick(); S.picking = true; $('pick').classList.add('on'); $('pick').classList.remove('pri'); $('pick').textContent = 'Cancel'; $('hint').textContent = 'Turn the view as usual, then tap the part where the gate should go'; $('hint').hidden = false; if (S.show !== 'check') { S.show = 'check'; syncSegs(); draw(); } const r = view.getBoundingClientRect(); if (r.top < 0 || r.bottom > innerHeight) view.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' }); };
+
+// file load
+const drop = $('drop'), fileIn = $('file');
+fileIn.onchange = () => fileIn.files[0] && loadFile(fileIn.files[0]);
+['dragenter', 'dragover'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.add('hot'); }));
+['dragleave', 'drop'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.remove('hot'); }));
+drop.addEventListener('drop', e => { const f = e.dataTransfer.files[0]; f && loadFile(f); });
+async function loadFile(f) {
+  $('busy').hidden = false; $('busy').textContent = 'Reading ' + f.name + '…';
+  try {
+    const isStep = /\.(step|stp)$/i.test(f.name), buf = await f.arrayBuffer();
+    const mesh = isStep ? await readStep(buf) : C.parseSTL(buf);
+    let man; try { man = C.toManifold(M, mesh); } catch (e) { throw new Error(isStep ? (mesh.emptyFaces ? `${mesh.emptyFaces} face${mesh.emptyFaces > 1 ? 's' : ''} in this STEP could not be meshed, so the solid is not closed. Re-export it from CAD as one solid, or as STL.` : 'This STEP is not one closed solid (several bodies, or open surfaces). Export a single solid body, or an STL.') : e.message); }
+    if (isStep) { S.units = 1; $('units').value = '1'; }
+    setBase(man, f.name.replace(/\.(stl|step|stp)$/i, '')); S.orient = C.autoOrient(M, scaled()); schedule(0);
+  }
+  catch (e) { $('busy').hidden = false; $('busy').textContent = e.message; }
+}
+// STEP reader (OpenCascade, about 7.6 MB) loads only the first time a STEP file is opened
+let occtP = null;
+function occt() {
+  if (!occtP) occtP = new Promise((ok, no) => { const sc = document.createElement('script'); sc.src = './occt-import-js.js'; sc.onload = () => occtimportjs({ locateFile: f => './' + f }).then(ok, no); sc.onerror = () => no(new Error('Could not load the STEP reader.')); document.head.appendChild(sc); });
+  return occtP;
+}
+async function readStep(buf) {
+  $('busy').textContent = 'Loading the STEP reader (first time only)…'; const o = await occt();
+  $('busy').textContent = 'Meshing the STEP…'; await new Promise(r => setTimeout(r, 30));
+  const r = o.ReadStepFile(new Uint8Array(buf), { linearUnit: 'millimeter', linearDeflectionType: 'bounding_box_ratio', linearDeflection: 0.0004, angularDeflection: 0.12 });
+  if (!r.success || !r.meshes.length) throw new Error('This STEP file could not be read. Try exporting it again, or as STL.');
+  let n = 0, empty = 0; for (const m of r.meshes) { n += m.index.array.length; for (const bf of m.brep_faces || []) if (bf.last < bf.first) empty++; }
+  const pos = new Float32Array(n * 3); let k = 0;
+  for (const m of r.meshes) { const p = m.attributes.position.array, ix = m.index.array; for (let i = 0; i < ix.length; i++) { pos[k++] = p[ix[i] * 3]; pos[k++] = p[ix[i] * 3 + 1]; pos[k++] = p[ix[i] * 3 + 2]; } }
+  const mesh = C.weld(pos, 1e-6); mesh.emptyFaces = empty; return mesh;
+}
+function setBase(m, name) { if (base) base.delete(); base = m; S.name = name; S.over = {}; S.adv = {}; S.orient = 0; $('pname').textContent = name === 'sample' ? 'Showing sample part: cap with boss and tab' : name === 'sample tee' ? 'Showing sample part: coolant tee with barbs' : 'Loaded: ' + name; S.coreOff = {}; schedule(0); }
+const scaled = () => base.scale([S.units, S.units, S.units]);
+
+// ---------- adjustable fields (semi-auto) ----------
+const FEED = [['angle', 'Gate side, °', 15, 'side'], ['runnerD', 'Runner Ø, mm', 0.5, 'side'], ['runnerLen', 'Runner length, mm', 1, 'side'], ['gateW', 'Gate width, mm', 0.5, 'side'], ['gateT', 'Gate thickness, mm', 0.1, 'side'], ['directX', 'Sprue X, mm', 0.5, 'direct'], ['directY', 'Sprue Y, mm', 0.5, 'direct'], ['sprueD', 'Sprue entry Ø, mm', 0.5, 'all']];
+function fields(host, defs, vals, isOver, onSet) {
+  host.innerHTML = defs.map(([k, l, st]) => `<label class="f"><span>${l}<small>${isOver(k) ? '' : 'auto'}</small></span><input type="number" step="${st}" id="fx_${k}" value="${+(+vals[k]).toFixed(2)}"></label>`).join('');
+  defs.forEach(([k]) => { $('fx_' + k).onchange = e => { const v = parseFloat(e.target.value); if (isFinite(v)) onSet(k, v); }; });
+}
+function renderFeedFields(eff) {
+  S.gate = eff.gateType; syncSegs();
+  const defs = FEED.filter(d => d[3] === 'all' || d[3] === (eff.gateType === 'direct' ? 'direct' : 'side'));
+  fields($('feedFields'), defs, eff, k => k in S.over || (k === 'angle' && 'gateAt' in S.over), (k, v) => { S.over[k] = v; if (k === 'angle') delete S.over.gateAt; schedule(3); });
+  $('gateType').querySelector('[data-v=direct]').disabled = effMode() === 'vice';
+}
+const NAMES = { '+X': 'right', '−X': 'left', '+Y': 'back', '−Y': 'front', top: 'top', bottom: 'bottom' };
+const coreLabel = n => { const [a, b] = n.split(' '); return (NAMES[a] || a) + (b ? ' ' + b : ''); };
+function renderCores() {
+  const all = cores0, on = all.filter(coreOn);
+  if (!all.length) { $('coreMsg').innerHTML = ''; $('dlCores').innerHTML = ''; return; }
+
+  $('coreMsg').innerHTML = `<div class="msg"><b>${all.length} bore${all.length > 1 ? 's' : ''} need${all.length > 1 ? '' : 's'} an insert.</b> Each insert is a loose pin with a square head that keys into a pocket across both halves, so it sits in one position only. Put it in before the shot and pull it straight out after.<div class="row" style="margin:8px 0 0">${all.map(c => `<label class="chk" style="margin:0 10px 0 0"><input type="checkbox" data-k="${c.key}" ${coreOn(c) ? 'checked' : ''}>${coreLabel(c.name)}${c.paired ? ' (meets its pair)' : ''}</label>`).join('')}</div></div>`;
+  $('coreMsg').querySelectorAll('input').forEach(i => i.onchange = () => { if (i.checked) delete S.coreOff[i.dataset.k]; else S.coreOff[i.dataset.k] = 1; schedule(0); });
+  $('dlCores').innerHTML = (res?.cores || []).map((c, i) => `<button class="btn" data-i="${i}">Insert, ${coreLabel(c.name)} side STL (print head down)</button>`).join('');
+}
+function renderAdv(adv) {
+  const defs = [['zp', 'Parting height, mm', 0.1], ['wall', 'Side wall, mm', 1], ['roof', 'Top and bottom wall, mm', 1], ['shrink', 'Shrinkage, %', 0.1], ['ventD', 'Vent depth, mm', 0.01], ['nozzle', 'Nozzle orifice Ø, mm', 0.5], ['seatD', 'Nozzle seat Ø, mm (0 = flat)', 0.5], ['seatAngle', 'Seat cone angle, °', 5], ['coreHead', 'Insert head, min square, mm', 1], ['coreGrip', 'Insert grip outside mould, mm', 1], ['coreClr', 'Insert clearance, mm', 0.01]];
+  fields($('advFields'), defs, adv, k => k in S.adv, (k, v) => { S.adv[k] = v; if (k === 'nozzle') delete S.over.sprueD; schedule(k === 'zp' || k === 'shrink' ? 1 : 2); });
+}
+const effMode = () => S.mode || C.MACHINES[S.mach].mode;
+
+// ---------- pipeline ----------
+let timer = 0, dirty = 9;
+function schedule(level) { dirty = Math.min(dirty, level); clearTimeout(timer); $('busy').hidden = false; $('busy').textContent = 'Building…'; timer = setTimeout(rebuild, 60); }
+let oriented = null, td0 = null, mesh0 = null, cores0 = [];
+const coreOn = c => !S.coreOff[c.key];
+function rebuild() {
+  const lvl = dirty; dirty = 9;
+  try {
+    const mach = C.MACHINES[S.mach], mat = C.MOULD_MATS[S.mat], mode = effMode();
+    if (!S.mode) { S.mode = null; }
+    if (lvl <= 0 || !oriented) { if (oriented) oriented.delete(); const sc = scaled(); oriented = C.orient(sc, C.ORIENTS[S.orient]); sc.delete(); mesh0 = C.meshOf(oriented); td0 = C.triData(mesh0); cores0 = C.findCores(M, oriented); }
+    const mask0 = C.coreMask(mesh0, cores0, coreOn);
+    if (lvl <= 0) zpAuto = C.autoParting(oriented, td0, mask0).zp;
+    const bb = oriented.boundingBox();
+    const adv = { zp: zpAuto, wall: mat.wall, roof: mat.roof, shrink: C.PLASTICS[S.plastic], ventD: mat.vent, nozzle: mach.nozzle, seatD: mach.seatD, seatAngle: mach.seatAngle, coreHead: 12, coreGrip: 10, coreClr: mat.pinClear, ...S.adv };
+    adv.zp = Math.min(bb.max[2], Math.max(bb.min[2], adv.zp));
+    // draft
+    const pre = C.classify(td0, adv.zp, mat.recDraft, mask0), tot = pre.area.reduce((a, b) => a + b, 0);
+    const deg = S.draft === 'auto' ? mat.recDraft : S.draft === 'custom' ? S.draftDeg : 0;
+    let drafted = oriented, draftFail = false;
+    if (deg > 0) { const d = C.addDraft(M, oriented, adv.zp, deg, mask0); if (d) drafted = d; else draftFail = true; }
+    const s = 1 + adv.shrink / 100; if (part) part.delete(); part = drafted.scale([s, s, s]); if (drafted !== oriented) drafted.delete();
+    partMesh = C.meshOf(part); const zp = adv.zp * s;
+    const coresF = C.findCores(M, part).filter(coreOn), maskF = C.coreMask(partMesh, coresF);
+    const tdF = C.triData(partMesh), post = C.classify(tdF, zp, mat.recDraft, maskF);
+    // feed
+    const machEff = { ...mach, nozzle: adv.nozzle };
+    autoF = C.autoFeed(part, partMesh, zp, mode, machEff, mat, coresF);
+    if (mode === 'vice') autoF.gateType = 'side';
+    const eff = { ...autoF, ...S.over }; if (mode === 'vice') eff.gateType = 'side';
+    if (res) { res.A.delete(); res.B.delete(); }
+    const bolts = S.bolts ?? (S.mat === 'alu');
+    res = C.buildMould(M, part, partMesh, { ...eff, zp, mode, mat: S.mat, wall: adv.wall, roof: adv.roof, vents: S.vents, ventD: adv.ventD, bolts, pry: S.pry, pinClear: mat.pinClear, seat: adv.seatD > 0 ? 'cone' : 'flat', seatD: adv.seatD, seatAngle: adv.seatAngle, cores: coresF, coreHead: adv.coreHead, coreGrip: adv.coreGrip, coreClr: adv.coreClr });
+    res.post = post; res.tot = tot; res.zp = zp; res.eff = eff; res.mode = mode;
+    if (S.over.gateAt && res.info.gateDir) eff.angle = Math.round((Math.atan2(res.info.gateDir[1], res.info.gateDir[0]) / Math.PI * 180 + 360) % 360);
+    $('bolts').checked = bolts;
+    renderCores(); renderFeedFields(eff); renderAdv(adv); report(pre, post, tot, deg, draftFail, eff, mode, mach, mat);
+    draw(lvl <= 0); $('busy').hidden = true;
+  } catch (e) { console.error(e); $('busy').hidden = false; $('busy').textContent = 'Could not build: ' + e.message; }
+}
+
+function report(pre, post, tot, deg, draftFail, eff, mode, mach, mat) {
+  const pct = a => (a / tot * 100);
+  const noD = pct(pre.area[2]), lowD = pct(pre.area[1]), und = pct(pre.area[3]);
+  let h = '';
+  if (draftFail) h = `<div class="msg bad">Draft could not be added to this shape cleanly. Add it in CAD, or try a smaller angle.</div>`;
+  else if (deg > 0) { const left = pct(post.area[2] + post.area[3]); h = `<div class="msg ok"><b>${deg}° draft added</b> to straight walls, tilted from the parting line.${left > 0.5 ? ` ${left.toFixed(0)}% of the surface still needs attention.` : ''}</div>`; }
+  else if (noD > 0.5 || lowD > 0.5) h = `<div class="msg warn"><b>${noD.toFixed(0)}% of the walls have no draft</b>${lowD > 0.5 ? `, ${lowD.toFixed(0)}% have less than ${mat.recDraft}°` : ''}. Parts may stick. Choose Auto to add ${mat.recDraft}°.</div>`;
+  else h = `<div class="msg ok"><b>Draft looks good</b> for ${mat.name.split(' (')[0].toLowerCase()} moulds (${mat.recDraft}° or more).</div>`;
+  if (und > 0.3) h += `<div class="msg bad"><b>${und.toFixed(0)}% undercut</b>: these faces lock the part in the mould. Try Turn 90°, another parting height, or redesign.</div>`;
+  $('draftMsg').innerHTML = h;
+  const auto = k => !(k in S.over);
+  $('feedMsg').innerHTML = eff.gateType === 'direct'
+    ? `<b>Direct gate</b>: sprue drops straight onto the part at ${eff.directX.toFixed(1)}, ${eff.directY.toFixed(1)} mm, Ø${eff.sprueD} mm entry. ${auto('directX') ? 'Placed automatically on the thickest spot.' : 'Placed by you.'}`
+    : `<b>Side gate</b> ${eff.gateW}×${eff.gateT} mm, fed by a Ø${eff.runnerD} mm runner from the ${mode === 'vice' ? 'sprue on the split line' : 'sprue'}. ${'gateAt' in S.over ? 'Gate placed where you tapped; the sprue comes straight in from the nearest mould edge.' : auto('angle') ? 'Gate side picked automatically at the thickest wall.' : 'Gate side set by you.'}`;
+  // readouts
+  const i = res.info, vol = (i.partVol + i.feedVol) / 1000, g = vol * DENS[S.plastic], frac = vol / mach.shot;
+  $('shot').textContent = vol.toFixed(1) + ' cm³'; $('shot').style.color = frac > 1 ? css('--bad') : frac > 0.85 ? css('--warn') : '';
+  $('shotBar').style.width = Math.min(100, frac * 100) + '%'; $('shotBar').style.background = frac > 1 ? css('--bad') : frac > 0.85 ? css('--warn') : '';
+  $('shotMeta').textContent = `Part ${(i.partVol / 1000).toFixed(1)} + feed ${(i.feedVol / 1000).toFixed(1)} cm³ · about ${g.toFixed(0)} g ${S.plastic} · ${Math.round(frac * 100)}% of ${mach.shot} cm³`;
+  const p = i.press; $('block').textContent = `${Math.round(p.w)} × ${Math.round(p.d)} × ${Math.round(p.h)}`;
+  $('blockMeta').textContent = `mm, W × D × H as it sits under the nozzle · ${mode === 'vice' ? 'sprue on split line' : 'sprue through top'} · ${i.pins} ${mat.pins === 'dowel' ? 'Ø6 dowel holes' : 'printed pins'}${i.bolts ? ` · ${i.bolts} bolt holes` : ''}${i.cores ? ` · ${i.cores} inserts` : ''}`;
+  const issues = mach.fit(p); if (frac > 1) issues.unshift(`Shot is over the ${mach.shot} cm³ the press can inject`);
+  $('fit').textContent = issues.length ? 'No' : 'Yes'; $('fit').style.color = issues.length ? css('--bad') : css('--ok');
+  $('fitMeta').textContent = issues.length ? issues.join('. ') : `${mach.name}: ${mach.note.split('.')[0]}.`;
+  $('machNote').textContent = mach.note;
+  const ck = [];
+  ck.push(`Parting plane at ${res.zp.toFixed(1)} mm${'zp' in S.adv ? ' (set by you)' : ' (auto)'}`);
+  if (frac > 0.85 && frac <= 1) ck.push('Shot is close to the press limit');
+  i.warnings.forEach(w => ck.push(w));
+  if (S.mach === 'mini' && !('nozzle' in S.adv)) ck.push('Mini V2 nozzle size is a guess: measure it and set it under More settings');
+  if (mat.pins === 'printed') ck.push(`Pin clearance ${mat.pinClear} mm for SLA`);
+  $('checks').innerHTML = ck.map(c => `<div>· ${c.replace(/[&<>]/g, '')}</div>`).join('');
+  const bb = oriented.boundingBox();
+  $('psize').textContent = `Part ${(bb.max[0] - bb.min[0]).toFixed(1)} × ${(bb.max[1] - bb.min[1]).toFixed(1)} × ${(bb.max[2] - bb.min[2]).toFixed(1)} mm`;
+}
+
+// ---------- drawing ----------
+let objs = {};
+function draw(refit) {
+  grp.clear(); objs = {}; if (!res) return;
+  const show = S.show, cut = show === 'cut', isAlu = S.mat === 'alu';
+  const eff = res.eff, gp = res.info.gateP;
+  grp.quaternion.identity();
+  if (res.mode === 'vice' && gp) grp.quaternion.setFromUnitVectors(new THREE.Vector3(res.info.gateDir[0], res.info.gateDir[1], 0), new THREE.Vector3(0, 0, 1));
+  grp.updateMatrixWorld(true);
+  if (eff.gateType === 'direct' || !gp) { clip.normal.set(1, 0, 0); clip.constant = -(eff.directX ?? 0); }
+  else if (Math.abs(res.info.gateDir[0]) > 0.5) { clip.normal.set(0, 1, 0); clip.constant = -gp[1]; }
+  else { clip.normal.set(1, 0, 0); clip.constant = -gp[0]; }
+  clip.applyMatrix4(grp.matrixWorld);
+  const planes = cut ? [clip] : [];
+  // part, coloured by draft check
+  const cols = new Float32Array(res.post.cls.length * 9);
+  res.post.cls.forEach((c, i) => { for (let k = 0; k < 3; k++) cols.set(show === 'check' ? CLS[c] : [0.12, 0.45, 0.85], i * 9 + k * 3); });
+  objs.part = new THREE.Mesh(geo(partMesh, cols), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, side: THREE.DoubleSide, clippingPlanes: planes }));
+  grp.add(objs.part);
+  objs.cores = [];
+  if (show !== 'check') res.cores.forEach(c => { const m = new THREE.Mesh(geo(c.mesh), new THREE.MeshStandardMaterial({ color: 0x7b4dff, roughness: 0.45, clippingPlanes: planes })); m.userData.d = c.d; objs.cores.push(m); grp.add(m); });
+  if (res.chanMesh && show !== 'check') { objs.chan = new THREE.Mesh(geo(res.chanMesh), new THREE.MeshStandardMaterial({ color: 0x1f73d9, roughness: 0.5, clippingPlanes: planes })); grp.add(objs.chan); }
+  if (show !== 'check') {
+    const mk = (m, tint) => new THREE.MeshStandardMaterial(isAlu
+      ? { color: tint, metalness: 0.55, roughness: 0.38, side: THREE.DoubleSide, clippingPlanes: planes, transparent: !cut, opacity: cut ? 1 : 0.35, depthWrite: cut }
+      : { color: tint, roughness: 0.4, side: THREE.DoubleSide, clippingPlanes: planes, transparent: !cut, opacity: cut ? 1 : 0.42, depthWrite: cut });
+    objs.A = new THREE.Mesh(geo(C.meshOf(res.A)), mk(res.A, isAlu ? 0xc9ced6 : 0xe0a030)); objs.B = new THREE.Mesh(geo(C.meshOf(res.B)), mk(res.B, isAlu ? 0xaab1bb : 0xc98a20));
+    grp.add(objs.A, objs.B);
+    if (!cut) { for (const k of ['A', 'B']) { const e = new THREE.LineSegments(new THREE.EdgesGeometry(objs[k].geometry, 25), new THREE.LineBasicMaterial({ color: isAlu ? 0x556070 : 0x8a5a10, transparent: true, opacity: 0.6 })); objs[k].add(e); } }
+  }
+  place();
+  $('key').innerHTML = show === 'check'
+    ? `<span><em style="background:#8fa3ba"></em>OK</span><span><em style="background:#f2c733"></em>Low draft</span><span><em style="background:#fa8014"></em>No draft</span><span><em style="background:#d91a26"></em>Undercut</span>${res.cores.length ? '<span><em style="background:#7b4dff"></em>Formed by insert</span>' : ''}`
+    : `<span><em style="background:${isAlu ? '#c9ced6' : '#e0a030'}"></em>Half A</span><span><em style="background:${isAlu ? '#aab1bb' : '#c98a20'}"></em>Half B</span><span><em style="background:#1f73d9"></em>Plastic shot</span>${res.cores.length ? '<span><em style="background:#7b4dff"></em>Inserts</span>' : ''}`;
+  if (refit || !draw.fitted || draw.lastMode !== res.mode) { const bk = res.info.block, bx = new THREE.Box3(new THREE.Vector3(bk.x0, bk.y0, bk.z0), new THREE.Vector3(bk.x1, bk.y1, bk.z1)).applyMatrix4(grp.matrixWorld), c = bx.getCenter(new THREE.Vector3()), r = bx.getSize(new THREE.Vector3()).length(); ctl.target.copy(c); cam.position.set(c.x + r * 0.9, c.y - r * 1.5, c.z + r * 1.0); draw.fitted = true; draw.lastMode = res.mode; }
+  $('dlA').textContent = res.mode === 'vice' ? 'Half A STL' : 'Half A (nozzle side) STL';
+}
+function place() {
+  if (!res || !objs.A) return; const e = +$('explode').value * res.info.block.h * 0.9;
+  objs.A.position.z = e * 0.6; objs.B.position.z = -e * 0.4;
+  (objs.cores || []).forEach(m => { const d = m.userData.d, k = +$('explode').value * 40; m.position.set(d[0] * k, d[1] * k, d[2] * k); }); objs.part.position.z = 0; if (objs.chan) objs.chan.position.z = 0;
+}
+// pick gate
+const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+// a short tap (not a drag) picks; works with touch, pen and mouse
+let tap = null;
+renderer.domElement.addEventListener('pointerdown', ev => { tap = S.picking ? { x: ev.clientX, y: ev.clientY, t: performance.now() } : null; }, true);
+renderer.domElement.addEventListener('pointerup', ev => {
+  if (!S.picking || !tap || !objs.part) return;
+  if (Math.hypot(ev.clientX - tap.x, ev.clientY - tap.y) > 10 || performance.now() - tap.t > 800) return;
+  const r = renderer.domElement.getBoundingClientRect();
+  ndc.set((ev.clientX - r.left) / r.width * 2 - 1, -(ev.clientY - r.top) / r.height * 2 + 1); ray.setFromCamera(ndc, cam);
+  const hit = ray.intersectObject(objs.part)[0]; if (!hit) { $('hint').textContent = 'Missed the part: tap right on it'; return; }
+  const p = objs.part.worldToLocal(hit.point.clone());
+  if (res.eff.gateType === 'direct') { S.over.directX = +p.x.toFixed(1); S.over.directY = +p.y.toFixed(1); }
+  else { S.over.gateAt = [+p.x.toFixed(2), +p.y.toFixed(2)]; delete S.over.angle; }
+  endPick(); S.show = 'mould'; syncSegs(); schedule(3);
+}, true);
+function endPick() { S.picking = false; $('pick').classList.remove('on'); $('pick').textContent = 'Place gate'; $('pick').classList.add('pri'); $('hint').hidden = true; }
+
+// downloads
+const dlP = window.claude?.use ? window.claude.use('downloads').catch(() => null) : Promise.resolve(null);
+async function save(buf, name) {
+  const dl = await dlP; const st = $('dlStatus');
+  if (dl) { try { await dl.save({ filename: name, data: new Blob([buf]) }); st.textContent = 'Saved ' + name; } catch (e) { st.textContent = e.code === 'declined' ? 'Download cancelled.' : e.code === 'rate_limited' ? 'One download at a time: try again in a moment.' : 'Could not save here: ' + (e.message || e.code); } return; }
+  if (window.claude?.use) { st.textContent = 'Downloads are not available in this view.'; return; }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([buf], { type: 'model/stl' })); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000); }
+const nm = s => (S.name || 'part').replace(/[^\w\- ]/g, '') + '_' + S.mach + '_' + S.mat + '_' + s + '.stl';
+$('dlA').onclick = () => res && save(C.stlBinary(C.meshOf(res.A), true), nm('half-A'));
+$('dlB').onclick = () => res && save(C.stlBinary(C.meshOf(res.B), false), nm('half-B'));
+$('dlCores').addEventListener('click', e => { const b = e.target.closest('button'); if (!b || !res) return; const c = res.cores[+b.dataset.i]; if (!c) return;
+  const flip = { vert: c.mesh.vert.slice(), tri: c.mesh.tri }; for (let i = 0; i < flip.vert.length; i += 3) { const q = C.rotPoint(c.rot, [flip.vert[i], flip.vert[i + 1], flip.vert[i + 2]]); flip.vert[i] = q[0]; flip.vert[i + 1] = q[1]; flip.vert[i + 2] = q[2]; }
+  save(C.stlBinary(flip, true), nm('insert-' + coreLabel(c.name).replace(/\s+/g, '-'))); });
+$('dlP').onclick = () => partMesh && save(C.stlBinary(partMesh, false), nm('moulded-part'));
+
+// start
+syncSegs(); S.mode = null;
+['mach', 'mat'].forEach(() => 0);
+M = await Module(); M.setup();
+const segMode = $('mode'); segMode.addEventListener('click', () => { }, true);
+S.mode = C.MACHINES[S.mach].mode; syncSegs();
+$('mach').addEventListener('click', () => { S.mode = C.MACHINES[S.mach].mode; syncSegs(); });
+setBase(C.samplePart(M), 'sample');
+</script>
+</body></html>
