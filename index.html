@@ -143,7 +143,10 @@ summary{cursor:pointer;color:var(--acc);font-size:14px;padding:4px 0}
       <section class="step"><h2><i>1</i>Block</h2>
         <label class="f"><span>Mould piece</span><select id="cPiece"></select></label>
         <div class="meta" id="cStock"></div>
-        <p class="meta">Clamp the aluminium block cavity face up. Zero X and Y on its front-left corner and Z on the top face.</p>
+        <p class="meta" style="margin:6px 0">Your block, as measured (blank = exactly the mould half). A taller block gets faced down on the cavity side; a wider one keeps the half centred, with vents and slots run out to the edge.</p>
+        <div class="row" style="gap:6px;margin-bottom:8px"><input type="number" id="cBW" step="0.1" min="1" placeholder="X" aria-label="Block X, mm"><input type="number" id="cBD" step="0.1" min="1" placeholder="Y" aria-label="Block Y, mm"><input type="number" id="cBH" step="0.1" min="1" placeholder="Z" aria-label="Block Z, mm"></div>
+        <div class="seg" id="cSides" style="margin-bottom:8px"><button data-v="one">Cavity side only</button><button data-v="both">Both sides (ejector pins)</button></div>
+        <p class="meta" id="cSidesMeta">Cavity face up. Through holes and the clamp slots are left for drilling by hand.</p>
       </section>
       <section class="step"><h2><i>2</i>Tools and operations</h2>
         <div class="row"><label class="chk" style="margin:0;flex:1"><input type="checkbox" id="cRough" checked>Roughing</label><select id="cRoughT" style="width:auto;max-width:60%"></select></div>
@@ -180,6 +183,7 @@ summary{cursor:pointer;color:var(--acc);font-size:14px;padding:4px 0}
     <div class="view" id="view">
       <div class="vt" id="cvt" hidden>
         <div class="seg" id="cShow"><button data-v="paths">Paths</button><button data-v="cut">Cutting</button><button data-v="check">Check</button></div>
+        <div class="seg" id="cSideV" hidden><button data-i="0">Side 1</button><button data-i="1">Side 2</button></div>
         <button class="btn" id="cFit" style="min-height:34px;padding:6px 12px">Fit view</button>
       </div>
       <pre class="gview" id="gview" hidden></pre>
@@ -624,13 +628,13 @@ function cncPieces() {
   const p = res.pieces[+sel.value], rm = p.man.rotate(p.cnc), bb = rm.boundingBox(); rm.delete();
   const W = bb.max[0] - bb.min[0], D = bb.max[1] - bb.min[1], H = bb.max[2] - bb.min[2], m = CAM.MACHINE_3018;
   const fits = W <= m.travel[0] && D <= m.travel[1] && H <= 45;
-  $('cStock').innerHTML = `Block ${W.toFixed(1)} × ${D.toFixed(1)} × ${H.toFixed(1)} mm (X × Y × Z). ${S.mat === 'alu' ? '' : '<b>Mould material is set to SLA print;</b> switch to Aluminium for machining clearances. '}${fits ? '' : '<b style="color:var(--bad)">Larger than the 3018 can hold comfortably.</b>'}`;
+  $('cStock').innerHTML = `Mould half ${W.toFixed(1)} × ${D.toFixed(1)} × ${H.toFixed(1)} mm (X × Y × Z). ${S.mat === 'alu' ? '' : '<b>Mould material is set to SLA print;</b> switch to Aluminium for machining clearances. '}${fits ? '' : '<b style="color:var(--bad)">Larger than the 3018 can hold comfortably.</b>'}`;
   if (CNC.res !== res && CNC.text) { $('cMsg').className = 'msg warn'; $('cMsg').textContent = 'The mould changed since this G-code was made. Make it again.'; }
   if (!CNC.text) drawTarget(); else drawCnc(true);
 }
 // target piece shown in stock coordinates (cavity face up, front-left-top corner at 0,0,0)
 let targetMesh = null;
-function pieceStockMesh(p) { const rm = p.man.rotate(p.cnc), bb = rm.boundingBox(), t = rm.translate([-bb.min[0], -bb.min[1], -bb.max[2]]), mesh = C.meshOf(t); rm.delete(); t.delete(); return mesh; }
+function pieceStockMesh(p, back) { const r0 = p.man.rotate(p.cnc), rm = back ? r0.rotate([0, 180, 0]) : r0, bb = rm.boundingBox(), t = rm.translate([-bb.min[0], -bb.min[1], -bb.max[2]]), mesh = C.meshOf(t); if (back) r0.delete(); rm.delete(); t.delete(); return mesh; }
 function drawTarget() {
   cncGrp.clear(); const p = res.pieces[+$('cPiece').value || 0]; if (!p) return;
   targetMesh = pieceStockMesh(p);
@@ -645,23 +649,38 @@ function makeProgram() {
   $('busy').hidden = false; $('busy').textContent = 'Working out tool paths…';
   setTimeout(() => {
     try {
-      const mesh = pieceStockMesh(p), hm = CAM.heightMap(mesh);
+      const bv = id => { const v = parseFloat($(id).value); return v > 0 ? v : undefined; }, stock = { W: bv('cBW'), D: bv('cBD'), H: bv('cBH') }, both = CNC.sides === 'both';
       const o = { tools: CNC.tools, rough: $('cRough').checked ? +$('cRoughT').value : null, finish: $('cFin').checked ? +$('cFinT').value : null, detail: $('cDet').checked && $('cFin').checked ? +$('cDetT').value : null, finishDir: CNC.dir, leave: +$('cLeave').value || 0, safeZ: +$('cSafe').value || 3 };
-      const tp = CAM.makeToolpaths(hm, o);
-      if (!tp.ops.length) throw new Error(tp.warn[0] || 'Nothing to machine with these settings.');
       const plate = parseFloat($('cPlate').value);
       if (CNC.zero === 'probe' && !(plate >= 0)) throw new Error('Enter the probe plate thickness first (measure it with calipers).');
       let stop = null;
       if (CNC.pos === 'stop') { const sx = parseFloat($('cStopX').value), sy = parseFloat($('cStopY').value), r = (CNC.tools.find(t => t.id === 1)?.d || 3.175) / 2;
         if (!isFinite(sx) || !isFinite(sy)) throw new Error('Enter the two machine readings from touching the corner stop first.');
         stop = { x: sx - r, y: sy - r }; }
-      const out = CAM.writeGcode(tp, hm, { title: `${S.name} – ${p.name}`, zero: CNC.zero, plate, smax: +$('cSmax').value || 1000, safeZ: o.safeZ, stop, split: CNC.split === 'split' });
-      const text = typeof out === 'string' ? out : out.text;
-      CNC.res = res; CNC.name = `${(S.name || 'part').replace(/[^\w\- ]/g, '')}_${p.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.nc`;
-      CNC.files = typeof out === 'string' ? null : out.files.map(f => ({ ...f, name: CNC.name.replace(/\.nc$/, `_${f.n}-${f.label.toLowerCase().replace(/[^a-z]+/g, '-')}-T${f.tool.id}.nc`) }));
-      $('cFiles').hidden = !CNC.files; $('cSave').hidden = !!CNC.files;
-      $('cFiles').innerHTML = CNC.files ? CNC.files.map((f, i) => `<button class="btn" data-i="${i}">Download file ${f.n}: ${f.label} (T${f.tool.id} ${f.tool.name.replace(/[<&]/g, '')})</button>`).join('') : '';
-      targetMesh = mesh; loadProgram(text, hm, tp.warn);
+      const base = `${(S.name || 'part').replace(/[^\w\- ]/g, '')}_${p.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+      const sides = [];
+      const mk = (side, back) => {
+        const mesh = pieceStockMesh(p, back), hm0 = CAM.heightMap(mesh), hm = CAM.onStock(hm0, stock, { through: both ? 'half' : 'skip', face: !back });
+        const oo = back ? { ...o, rough: o.rough || 1, finish: null, detail: null, leave: 0 } : o;
+        const tp = CAM.makeToolpaths(hm, oo);
+        if (!tp.ops.length) { if (back) return null; throw new Error(tp.warn[0] || 'Nothing to machine with these settings.'); }
+        const out = CAM.writeGcode(tp, hm, { title: `${S.name} – ${p.name}`, zero: CNC.zero, plate, smax: +$('cSmax').value || 1000, safeZ: o.safeZ, stop, split: CNC.split === 'split', side: both ? side : null });
+        const tgt = { vert: mesh.vert.slice(), tri: mesh.tri }; for (let i = 0; i < tgt.vert.length; i += 3) { tgt.vert[i] += hm.ox; tgt.vert[i + 1] += hm.oy; tgt.vert[i + 2] -= hm.dz; }
+        const nm = both ? `${base}_${side === 'back' ? 'side1-back' : 'side2-cavity'}` : base, label = both ? (side === 'back' ? 'Side 1 (back)' : 'Side 2 (cavity)') : '';
+        const text = typeof out === 'string' ? out : out.text;
+        const files = typeof out === 'string' ? [{ name: nm + '.nc', label: label || 'Whole program', text }] : out.files.map(f => ({ name: `${nm}_${f.n}-${f.label.toLowerCase().replace(/[^a-z]+/g, '-')}-T${f.tool.id}.nc`, label: `${label ? label + ': ' : ''}${f.label} (T${f.tool.id})`, text: f.text }));
+        return { side, label, text, hm, tgt, warn: tp.warn, files };
+      };
+      if (both) { const b = mk('back', true); if (b) sides.push(b); }
+      sides.push(mk(both ? 'cavity' : 'one', false));
+      CNC.sidesOut = sides; CNC.res = res; CNC.name = sides[0].files[0].name;
+      CNC.files = sides.flatMap(sd => sd.files);
+      const many = CNC.files.length > 1;
+      $('cFiles').hidden = !many; $('cSave').hidden = many;
+      $('cFiles').innerHTML = many ? CNC.files.map((f, i) => `<button class="btn" data-i="${i}">Download ${f.label.replace(/[<&]/g, '')}</button>`).join('') : '';
+      $('cSideV').hidden = sides.length < 2;
+      if (both && sides.length < 2) sides[0].warn.unshift('Back side: nothing to cut there, so only the cavity side is made.');
+      showSide(sides.length - 1);
     } catch (e) { console.error(e); $('cMsg').className = 'msg bad'; $('cMsg').textContent = e.message; }
     $('busy').hidden = true;
   }, 40);
@@ -670,7 +689,9 @@ $('cMake').onclick = () => res && makeProgram();
 $('cFiles').addEventListener('click', e => { const b = e.target.closest('button'); if (!b || !CNC.files) return; const f = CNC.files[+b.dataset.i]; if (f) save(new TextEncoder().encode(f.text), f.name); });
 $('cStopDl').onclick = () => save(C.stlBinary(C.meshOf(C.cornerStop(M)), false), 'corner-stop_3018.stl');
 $('cSave').onclick = () => CNC.text && save(new TextEncoder().encode(CNC.text), CNC.name || 'mould.nc');
-$('cLoad').onchange = async e => { const f = e.target.files[0]; if (!f) return; const text = await f.text(); CNC.name = f.name; CNC.files = null; $('cFiles').hidden = true; $('cSave').hidden = false; CNC.res = null; targetMesh = null; loadProgram(text, null, [`Opened ${f.name}. Tool sizes come from the tool table where the file names T1–T4; anything else is drawn as the 3.175 mm flat.`]); e.target.value = ''; };
+function showSide(i) { const sd = CNC.sidesOut[i]; if (!sd) return; CNC.sideIdx = i; $('cSideV').querySelectorAll('button').forEach((b, k) => b.setAttribute('aria-pressed', String(k === i))); targetMesh = sd.tgt; CNC.name = sd.files[0].name; loadProgram(sd.text, sd.hm, sd.warn); }
+$('cSideV').addEventListener('click', e => { const b = e.target.closest('button'); if (b && CNC.sidesOut) showSide(+b.dataset.i); });
+$('cLoad').onchange = async e => { const f = e.target.files[0]; if (!f) return; const text = await f.text(); CNC.name = f.name; CNC.files = null; CNC.sidesOut = null; $('cSideV').hidden = true; $('cFiles').hidden = true; $('cSave').hidden = false; CNC.res = null; targetMesh = null; loadProgram(text, null, [`Opened ${f.name}. Tool sizes come from the tool table where the file names T1–T4; anything else is drawn as the 3.175 mm flat.`]); e.target.value = ''; };
 function toolFor(tag) { const m = /T(\d+)/.exec(tag || ''); return CNC.tools.find(t => m && t.id === +m[1]) || CNC.tools[0]; }
 function loadProgram(text, hm, notes) {
   const pm = CAM.parseGcode(text), ck = CAM.checkMoves(pm, hm);
@@ -768,10 +789,11 @@ $('cPlay').onclick = () => {
   requestAnimationFrame(step);
 };
 segs.push(seg('tab', 'tab', () => setTab(S.tab)), seg('cShow', 'cshow', () => { CNC.show = S.cshow; if (CNC.pm) drawCnc(false); }), seg('cDir', 'cdir', () => { CNC.dir = S.cdir; }), seg('cZero', 'czero', () => { CNC.zero = S.czero; $('cPlateRow').hidden = CNC.zero !== 'probe'; }),
+  seg('cSides', 'csides', () => { CNC.sides = S.csides; $('cSidesMeta').textContent = CNC.sides === 'both' ? 'For parts with ejector pins. Side 1: back face up, roughing only (pin heads, bolt heads, nuts). Then turn the block over left-to-right, front stays at the front, push it into the same corner: side 2 cuts the cavity. Through holes are cut half way from each side.' : 'Cavity face up. Through holes and the clamp slots are left for drilling by hand.'; }),
   seg('cPos', 'cpos', () => { CNC.pos = S.cpos; $('cStopBox').hidden = CNC.pos !== 'stop'; }),
   seg('cSplit', 'csplit', () => { CNC.split = S.csplit; $('cSplitMeta').textContent = CNC.split === 'split' ? 'Roughing, finishing and detail each get their own file (each stage uses its own bit). Between files you can home ($H) again, even after switching off: X and Y come back to the same place. Fit the next bit, set Z0 on the top face, run the next file.' : 'GRBL 1.1 has no tool changer: the program stops the spindle, lifts, moves to a clear spot on the top face and pauses (M0). Change the bit, zero Z, then press resume. X and Y stay put: don\'t home during the pause.'; }));
 Object.defineProperty(S, 'cshow', { get: () => CNC.show, set: v => CNC.show = v });
-S.tab = 'mould'; S.cdir = 'x'; S.czero = 'pause'; S.cpos = 'hand'; S.csplit = 'one'; CNC.pos = 'hand'; CNC.split = 'one'; cncSelects();
+S.tab = 'mould'; S.cdir = 'x'; S.czero = 'pause'; S.cpos = 'hand'; S.csplit = 'one'; CNC.pos = 'hand'; CNC.split = 'one'; S.csides = 'one'; CNC.sides = 'one'; cncSelects();
 
 // start
 syncSegs(); S.mode = null;

@@ -38,6 +38,24 @@ export function heightMap(mesh, res) {
   return { H, nx, ny, res, W, D, depth: Hs, x0, y0, top: z1, through, holes };
 }
 
+// place a piece height map on the real block: centred in X/Y, any extra height faced off the top (dz).
+// Outside the piece, edge features (vents, open slots) run on out to the block edge.
+// through: 'skip' leaves through holes for drilling; 'half' cuts them half way from each side (double-sided).
+export function onStock(hm, stock, o = {}) {
+  const W = stock.W ?? hm.W, D = stock.D ?? hm.D, Hb = stock.H ?? hm.depth, res = hm.res;
+  if (W < hm.W - 0.05 || D < hm.D - 0.05 || Hb < hm.depth - 0.05) throw new Error(`Block too small: this half needs at least ${hm.W.toFixed(1)} x ${hm.D.toFixed(1)} x ${hm.depth.toFixed(1)} mm.`);
+  const dz = o.face === false ? 0 : Math.max(0, Hb - hm.depth), ox = Math.max(0, (W - hm.W) / 2), oy = Math.max(0, (D - hm.D) / 2);
+  const nx = Math.floor(W / res + 1e-6) + 1, ny = Math.floor(D / res + 1e-6) + 1, H = new Float32Array(nx * ny), through = new Uint8Array(nx * ny);
+  const half = -(hm.depth / 2 + 0.3);
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    const si = Math.min(hm.nx - 1, Math.max(0, Math.round((i * res - ox) / res))), sj = Math.min(hm.ny - 1, Math.max(0, Math.round((j * res - oy) / res))), sk = si + sj * hm.nx, k = i + j * nx;
+    let h = hm.H[sk]; if (hm.through[sk]) { through[k] = 1; h = o.through === 'half' ? half : 0; }
+    H[k] = h - dz;
+  }
+  const holes = hm.holes.filter(h => o.through !== 'half' || h.d < (o.minD ?? 3.5)).map(h => ({ ...h, x: h.x + ox, y: h.y + oy }));
+  return { ...hm, H, nx, ny, W, D, depth: Hb, dz, ox, oy, through, holes, half: o.through === 'half', piece: { W: hm.W, D: hm.D, H: hm.depth } };
+}
+
 // max of the height map over a disk of radius r cells (row-run decomposition)
 function maxDisk(H, nx, ny, r) {
   const out = new Float32Array(H.length).fill(-Infinity), widths = [];
@@ -61,17 +79,33 @@ function ballTip(hm, off, x, y) {
 export function makeToolpaths(hm, opts) {
   const { H, nx, ny, res, W, D } = hm, tools = opts.tools, safe = opts.safeZ ?? 3, ops = [], warn = [];
   const T = id => tools.find(t => t.id === id);
-  const cavity = new Uint8Array(H.length); let cavN = 0, minH = 0;
-  for (let k = 0; k < H.length; k++) { if (H[k] < -0.01) { cavity[k] = 1; cavN++; } if (H[k] < minH) minH = H[k]; }
-  if (!cavN) { warn.push('Nothing to machine: the top face is flat.'); return { ops, warn }; }
+  const dz = hm.dz || 0, cavity = new Uint8Array(H.length); let cavN = 0, minH = -dz;
+  for (let k = 0; k < H.length; k++) { if (H[k] < -dz - 0.01) { cavity[k] = 1; cavN++; } if (H[k] < minH) minH = H[k]; }
+  if (!cavN && dz < 0.01) { warn.push('Nothing to machine on this side: the face is flat.'); return { ops, warn }; }
+  // --- facing: take the extra block height off the whole top, with the flat tool, running out past the edges ---
+  if (dz >= 0.01) {
+    const tl = T(opts.rough || 1), r = tl.d / 2, so = Math.min(tl.stepover, tl.d * 0.7), mv = [], lv = [];
+    for (let z = -tl.stepdown; z > -dz + 1e-6; z -= tl.stepdown) lv.push(z); lv.push(-dz);
+    const xa = -(r + 1), xb = W + r + 1;
+    for (const L of lv) {
+      let dir = 1; mv.push({ g: 0, z: safe }, { g: 0, x: xa, y: 0 }, { g: 0, z: L + 0.5 }, { g: 1, z: L, f: tl.plunge });
+      for (let y = 0; y <= D + 1e-6; y = Math.min(D, y + so)) {
+        mv.push({ g: 1, x: dir > 0 ? xb : xa, y, z: L, f: tl.feed }); dir = -dir;
+        if (y >= D - 1e-6) break; mv.push({ g: 1, x: dir > 0 ? xa : xb, y: Math.min(D, y + so), z: L, f: tl.feed });
+      }
+      mv.push({ g: 0, z: safe });
+    }
+    ops.push({ name: `Facing ${dz.toFixed(2)} mm`, tool: tl, moves: mv });
+    if (!cavN) return { ops, warn };
+  }
   // --- roughing with the flat tool, layer by layer ---
   if (opts.rough) {
     const tl = T(opts.rough), r = Math.ceil(tl.d / 2 / res), leave = opts.leave ?? 0.05, mv = [];
     const A = maxDisk(H, nx, ny, r); for (let k = 0; k < A.length; k++) A[k] += leave;
     const step = Math.max(1, Math.round(tl.stepover / res)), levels = [];
-    const zLow = Math.max(minH + leave, -tl.reach);
-    for (let z = -tl.stepdown; z > zLow - 1e-6 - tl.stepdown; z -= tl.stepdown) levels.push(Math.max(z, zLow));
-    if (-minH > tl.reach) warn.push(`Parts of the cavity are ${(-minH).toFixed(1)} mm deep; roughing stops at the ${tl.name}'s reach of ${tl.reach} mm.`);
+    const zLow = Math.max(minH + leave, -dz - tl.reach);
+    for (let z = -dz - tl.stepdown; z > zLow - 1e-6 - tl.stepdown; z -= tl.stepdown) levels.push(Math.max(z, zLow));
+    if (-minH - dz > tl.reach) warn.push(`Parts are ${(-minH - dz).toFixed(1)} mm deep; roughing stops at the ${tl.name}'s reach of ${tl.reach} mm.`);
     let last = null;
     for (const L of [...new Set(levels.map(z => +z.toFixed(3)))]) {
       let dir = 1;
@@ -105,12 +139,12 @@ export function makeToolpaths(hm, opts) {
       for (let a = 0; a <= along + 1e-6; a += sres) {
         const x = axis === 'x' ? a : c, y = axis === 'x' ? c : a, i = Math.round(x / res), j = Math.round(y / res), k = i + j * nx;
         const active = mask ? mask[k] : cavity[k];
-        const z = ballTip(hm, off, x, y), deep = z < -tl.reach; if (deep && active) cutoff++;
+        const z = ballTip(hm, off, x, y), deep = z < -dz - tl.reach; if (deep && active) cutoff++;
         pts.push({ x, y, z, on: !!active && !deep });
       }
       // widen active stretches by the tool radius so the cutter rolls in and out of the cavity edge
       const rr = Math.ceil(R / sres), on = pts.map(p => p.on); for (let n = 0; n < pts.length; n++) if (on[n]) for (let m = Math.max(0, n - rr); m <= Math.min(pts.length - 1, n + rr); m++) pts[m].on = true;
-      const runs = []; let cur = null; for (const p of pts) { if (p.on && p.z < -0.005) { (cur = cur || []).push(p); } else if (cur) { runs.push(cur); cur = null; } } if (cur) runs.push(cur);
+      const runs = []; let cur = null; for (const p of pts) { if (p.on && p.z < -dz - 0.005) { (cur = cur || []).push(p); } else if (cur) { runs.push(cur); cur = null; } } if (cur) runs.push(cur);
       const ord = dir > 0 ? runs : runs.reverse().map(r => r.reverse());
       for (const run of ord) {
         const s = simplify(run, 0.004);
@@ -140,13 +174,16 @@ function simplify(pts, tol) {
 }
 
 // ---------- G-code ----------
+const f3m = v => (Math.round(v * 1000) / 1000).toString();
 export function writeGcode(tp, hm, o) {
+  const dz = hm.dz || 0, zre = dz > 0 ? ` and set it as Z${f3m(-dz)} (the top was faced down)` : ' as Z0';
   const m = o.machine || MACHINE_3018, f3 = v => (Math.round(v * 1000) / 1000).toString(), safe = o.safeZ ?? 3;
   const S = rpm => Math.round(Math.min(m.rpm, rpm) / m.rpm * (o.smax || m.smax));
   const allTools = [...new Set(tp.ops.map(op => op.tool))];
-  const header = (title, tools) => [`(${title})`, `(Made by the mould generator for ${m.name}, GRBL 1.1)`,
-    `(Stock ${f3(hm.W)} x ${f3(hm.D)} x ${f3(hm.depth)} mm aluminium. Zero: X0 Y0 at the front-left corner, Z0 on the top face)`,
-    `(Cavity face up. Tools: ${tools.map(t => `T${t.id} ${t.name}`).join(', ')})`,
+  const header = (title, tools) => [`(${title}${o.side === 'back' ? ' - side 1, back' : o.side === 'cavity' ? ' - side 2, cavity' : ''})`, `(Made by the mould generator for ${m.name}, GRBL 1.1)`,
+    `(Block ${f3(hm.W)} x ${f3(hm.D)} x ${f3(hm.depth)} mm aluminium${hm.piece && (hm.ox > 0.05 || hm.oy > 0.05) ? `, mould half ${f3(hm.piece.W)} x ${f3(hm.piece.D)} centred in it` : ''}${dz > 0 ? `; facing takes ${f3(dz)} mm off the top first` : ''}. Zero: X0 Y0 at the front-left corner, Z0 on the top face as the block is now)`,
+    ...(o.side === 'back' ? [`(Side 1 of 2: BACK face up. Pockets for bolt heads, nuts and pins, roughing only${hm.half ? '; through holes are cut half way from each side' : ''})`] : o.side === 'cavity' ? ['(Side 2 of 2: CAVITY face up. Turn the block over left-to-right, front edge stays at the front, then push it into the same corner again)'] : []),
+    `(${o.side === 'back' ? 'Back' : 'Cavity'} face up. Tools: ${tools.map(t => `T${t.id} ${t.name}`).join(', ')})`,
     ...(hm.holes.length ? [`(Not cut here: ${hm.holes.length} through hole${hm.holes.length > 1 ? 's' : ''}, drill by hand: ${hm.holes.map(h => `D${f3(h.d)} at X${f3(h.x)} Y${f3(h.y)}`).join(', ')})`] : []),
     ...(o.stop ? ['(Block pushed into the corner stop. Home the machine first: $H. Homing lifts Z, then goes to the front-left corner)',
       '(X0 Y0 is set from the corner stop below, so homing again at any time brings X and Y back; only Z needs setting for each bit)'] : ['(Home first if your machine homes, then zero X and Y at the block corner: homing again later keeps that zero)']),
@@ -154,7 +191,7 @@ export function writeGcode(tp, hm, o) {
     'G21 G90 G17 G94', ...(o.stop ? [`G10 L2 P1 X${f3(o.stop.x)} Y${f3(o.stop.y)}`] : []), 'G54'];
   // spot for tool changes and Z re-zero: over the top face near the front-left corner, clear of the cavity
   const spot = flatSpot(hm, 6);
-  const probeHere = () => ['G91 G38.2 Z-40 F80', 'G90', `G10 L20 P1 Z${f3(o.plate || 0)}`, 'G91 G0 Z5', 'G90'];
+  const probeHere = (fz = 0) => ['G91 G38.2 Z-40 F80', 'G90', `G10 L20 P1 Z${f3((o.plate || 0) - fz)}`, 'G91 G0 Z5', 'G90'];
   const cut = (L, op, st) => {
     const emit = mv => {
       let s = mv.g === 0 ? 'G0' : 'G1';
@@ -180,10 +217,10 @@ export function writeGcode(tp, hm, o) {
         L.push(`(TOOL CHANGE: fit T${op.tool.id} ${op.tool.name})`);
         if (o.zero === 'probe') {
           L.push(`M0 (Fit T${op.tool.id}, put the probe plate on the top face under the tool, clip on, then resume)`,
-            'G38.2 Z-25 F80', `G10 L20 P1 Z${f3(o.plate || 0)}`, `G0 Z${f3(Math.max(safe, 10))}`, 'M0 (Remove the probe plate and clip, then resume)');
-        } else L.push(`M0 (Fit T${op.tool.id} ${op.tool.name}, then touch off Z0 on the top face and resume)`);
+            'G38.2 Z-25 F80', `G10 L20 P1 Z${f3((o.plate || 0) - dz)}`, `G0 Z${f3(Math.max(safe, 10))}`, 'M0 (Remove the probe plate and clip, then resume)');
+        } else L.push(`M0 (Fit T${op.tool.id} ${op.tool.name}, then touch off on the top face${zre} and resume)`);
         st = {};
-      } else L.push(`(Fit T${op.tool.id} ${op.tool.name} and set Z0 on the top face before starting)`);
+      } else L.push(`(Fit T${op.tool.id} ${op.tool.name} and set Z0 on the top face of the block before starting)`);
       tool = op.tool; startTool(L, tool); st.z = safe;
     }
     cut(L, op, st);
@@ -195,8 +232,9 @@ export function writeGcode(tp, hm, o) {
   const files = [];
   for (const t of allTools) {
     const n = files.length + 1, label = [...new Set(tp.ops.filter(op => op.tool === t).map(op => op.name.replace(/ \(.*\)/, '')))].join(' + '), F = header(`${o.title || 'Mould piece'} - file ${n} of ${allTools.length}: ${label} with T${t.id} ${t.name}`, [t]);
-    if (o.zero === 'probe') F.push(`M0 (Fit T${t.id} ${t.name}. Put the probe plate on the top face near the front-left corner, jog the bit a few mm above it, clip on, then resume)`, ...probeHere(), 'M0 (Remove the probe plate and clip, then resume)');
-    else F.push(`(Fit T${t.id} ${t.name} and set Z0 on the top face before starting)`);
+    const fz = n > 1 ? dz : 0;
+    if (o.zero === 'probe') F.push(`M0 (Fit T${t.id} ${t.name}. Put the probe plate on the top face near the front-left corner, jog the bit a few mm above it, clip on, then resume)`, ...probeHere(fz), 'M0 (Remove the probe plate and clip, then resume)');
+    else F.push(`(Fit T${t.id} ${t.name} and touch off on the top face${fz > 0 ? ` as Z${f3(-fz)} (the top was faced down in file 1)` : ' as Z0'} before starting)`);
     startTool(F, t); const s2 = { z: safe };
     for (const op of tp.ops) if (op.tool === t) cut(F, op, s2);
     end(F);
@@ -207,7 +245,7 @@ export function writeGcode(tp, hm, o) {
 
 function flatSpot(hm, margin) {
   const { H, nx, ny, res } = hm, r = Math.ceil(4 / res);
-  for (let s = margin; s < Math.min(hm.W, hm.D) / 2; s += 1) { const i = Math.round(s / res), j = Math.round(s / res); let ok = true; for (let b = -r; b <= r && ok; b++) for (let a = -r; a <= r && ok; a++) { const k = (i + a) + (j + b) * nx; if (i + a < 0 || j + b < 0 || i + a >= nx || j + b >= ny || H[k] < -0.01) ok = false; } if (ok) return [s, s]; }
+  for (let s = margin; s < Math.min(hm.W, hm.D) / 2; s += 1) { const i = Math.round(s / res), j = Math.round(s / res); let ok = true; for (let b = -r; b <= r && ok; b++) for (let a = -r; a <= r && ok; a++) { const k = (i + a) + (j + b) * nx; if (i + a < 0 || j + b < 0 || i + a >= nx || j + b >= ny || H[k] < -(hm.dz || 0) - 0.01) ok = false; } if (ok) return [s, s]; }
   return [margin, margin];
 }
 
