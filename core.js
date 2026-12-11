@@ -164,7 +164,7 @@ export function thicknessAt(mesh, x, y) { const h = zHits(mesh, x, y); return h.
 // support point of section polygons in direction (dx,dy)
 // gate spot facing a direction: on the outer edge whose wall faces that way, nearest the middle of the part,
 // and reachable straight from outside; falls back to the furthest point
-function support(polys, dx, dy) {
+function support(polys, dx, dy, ok) {
   let best = null, off = Infinity;
   const reach = q => { const st = [q[0] + dx * 0.3, q[1] + dy * 0.3], far = [q[0] + dx * 1000, q[1] + dy * 1000]; return !polys.some(p => p.some((a, i) => segX(st, far, a, p[(i + 1) % p.length]))); };
   for (const p of polys) {
@@ -173,12 +173,16 @@ function support(polys, dx, dy) {
       const a = p[i], b = p[(i + 1) % p.length], ex = b[0] - a[0], ey = b[1] - a[1], L = Math.hypot(ex, ey); if (L < 1e-6) continue;
       if ((ey * dx - ex * dy) / L < 0.9) continue; // wall must face the feed direction
       // point on this edge closest to the line through the part centre along the feed direction
-      const pa = a[0] * -dy + a[1] * dx, pb = b[0] * -dy + b[1] * dx, t = Math.abs(pb - pa) < 1e-9 ? 0.5 : Math.max(0, Math.min(1, -pa / (pb - pa)));
-      const q = [a[0] + ex * t, a[1] + ey * t], o = Math.abs(q[0] * -dy + q[1] * dx);
-      if (o < off - 1e-6 && reach(q)) { off = o; best = q; }
+      const pa = a[0] * -dy + a[1] * dx, pb = b[0] * -dy + b[1] * dx, t0 = Math.abs(pb - pa) < 1e-9 ? 0.5 : Math.max(0, Math.min(1, -pa / (pb - pa)));
+      const ts = [t0]; if (ok) for (let n = 1; n <= 40; n++) { const u = n * 0.5 / L; if (t0 + u <= 1) ts.push(t0 + u); if (t0 - u >= 0) ts.push(t0 - u); }
+      for (const t of ts) {
+        const q = [a[0] + ex * t, a[1] + ey * t], o = Math.abs(q[0] * -dy + q[1] * dx);
+        if (o >= off - 1e-6) continue;
+        if (reach(q) && (!ok || ok(q))) { off = o; best = q; break; }
+      }
     }
   }
-  if (best) return best;
+  if (best || ok) return best;
   let bd = -Infinity; for (const p of polys) for (const q of p) { const d = q[0] * dx + q[1] * dy; if (d > bd) { bd = d; best = q; } }
   return best;
 }
@@ -189,21 +193,24 @@ export function autoFeed(part, mesh, zp, mode, machine, mat, cores = []) {
   const avoid = cores.filter(c => Math.abs(c.d[2]) < 0.5).map(c => Math.atan2(c.d[1], c.d[0]));
   const polys = sectionPolys(part, zp), b = part.boundingBox();
   const nozzle = machine.nozzle, runnerD = Math.min(6, Math.max(mat.minRunner, nozzle + 1));
+  const W = b.max[0] - b.min[0], H = b.max[1] - b.min[1];
   const res = { gateType: mode === 'vice' ? 'side' : 'side', runnerD, sprueD: nozzle + 0.5, runnerLen: 14, gateW: 4, gateT: 1.5, angle: 270, directX: 0, directY: 0 };
   // side gate: try 24 directions, gate into thickest wall at the boundary
   let best = null;
   for (let k = 0; k < 24; k++) {
     const ang = k * 15; if (mode === 'vice' && ang % 90) continue;
     if (avoid.some(a => Math.cos(a - ang * D2R) > 0.7)) continue;
-    const dx = Math.cos(ang * D2R), dy = Math.sin(ang * D2R), p = support(polys, dx, dy); if (!p) continue;
-    if (cores.length && [-1, 0, 1].some(k => inCores(cores, [p[0] - dx * 1.5 - dy * k * 3, p[1] - dy * 1.5 + dx * k * 3, zp], 2))) continue;
+    const dx = Math.cos(ang * D2R), dy = Math.sin(ang * D2R);
+    const clearOf = q => !cores.length || ![-1, 0, 1].some(k => inCores(cores, [q[0] - dx * 1.5 - dy * k * 3, q[1] - dy * 1.5 + dx * k * 3, zp], 2.5));
+    const p = support(polys, dx, dy, cores.length ? clearOf : null); if (!p) continue;
     const th = thicknessAt(mesh, p[0] - dx * 1.2, p[1] - dy * 1.2); const t = th ? th.t : 0;
-    const score = t - (ang === 270 ? 0 : 0.05); // slight preference for front side
+    // thick enough to feed, and as near the middle as possible so the flow paths stay short
+    const score = Math.min(t, 3) - 3 * Math.hypot(p[0], p[1]) / Math.max(W, H, 1) - (ang === 270 ? 0 : 0.02);
     if (!best || score > best.score + 1e-6) best = { score, ang, t };
   }
   if (best) { res.angle = best.ang; res.gateT = +Math.max(0.6, Math.min(runnerD * 0.6, best.t * 0.6)).toFixed(1); res.gateW = +Math.max(2, Math.min(8, runnerD * 1.2)).toFixed(1); }
   // direct gate: thickest point near centre, reachable from top
-  let bd = null; const W = b.max[0] - b.min[0], H = b.max[1] - b.min[1];
+  let bd = null;
   for (let i = 0; i <= 12; i++) for (let j = 0; j <= 12; j++) {
     const x = b.min[0] + W * (0.04 + 0.92 * i / 12), y = b.min[1] + H * (0.04 + 0.92 * j / 12), th = thicknessAt(mesh, x, y);
     if (!th || th.t < 0.8) continue; const r = Math.hypot(x, y) / Math.max(W, H);
@@ -239,6 +246,7 @@ export function buildMould(M, part, mesh, o) {
   const sprueR0 = o.sprueD / 2, taper = Math.tan(1.5 * D2R), rr = o.runnerD / 2;
   const partAbove = zp <= b.min[2] + 0.05, partBelow = zp >= b.max[2] - 0.05;
   const gz0 = partAbove ? zp : partBelow ? zp - o.gateT : zp - o.gateT / 2;
+  const cores = (o.cores || []).filter(c => c.on !== false);
   let ext = [b.min[0], b.min[1], b.max[0], b.max[1]]; const grow = (x, y, r) => { ext = [Math.min(ext[0], x - r), Math.min(ext[1], y - r), Math.max(ext[2], x + r), Math.max(ext[3], y + r)]; };
   let gateDir = [0, -1], gateP = null;
   if (o.gateType === 'direct' && o.mode === 'stacked') {
@@ -260,13 +268,13 @@ export function buildMould(M, part, mesh, o) {
     } else {
       let ang = o.angle; if (o.mode === 'vice') ang = Math.round(ang / 90) * 90 % 360;
       gateDir = [Math.cos(ang * D2R), Math.sin(ang * D2R)]; if (Math.abs(gateDir[0]) < 1e-9) gateDir[0] = 0; if (Math.abs(gateDir[1]) < 1e-9) gateDir[1] = 0;
-      gateP = support(polys, gateDir[0], gateDir[1]) || [0, 0];
+      const gx = gateDir[0], gy = gateDir[1], clearOf = q => ![-1, 0, 1].some(k => inCores(cores, [q[0] - gx * 1.5 - gy * k * 3, q[1] - gy * 1.5 + gx * k * 3, zp], 2.5));
+      gateP = support(polys, gx, gy, cores.length ? clearOf : null) || support(polys, gx, gy) || [0, 0];
     }
     const land = 1.5, sx = gateP[0] + gateDir[0] * (land + o.runnerLen), sy = gateP[1] + gateDir[1] * (land + o.runnerLen);
     info.sprue = { x: sx, y: sy }; if (o.mode === 'stacked') grow(sx, sy, sprueR0 + 3);
   }
   // core insert heads need room around them
-  const cores = (o.cores || []).filter(c => c.on !== false);
   let zLo = Math.min(b.min[2], zp) - o.roof, zHi = Math.max(b.max[2], zp) + o.roof;
   for (const c of cores) {
     c.hs = Math.max(o.coreHead || 12, c.size * 1.5 + 4); const h = c.hs / 2 + 3, a = c.axisPt;
@@ -303,7 +311,7 @@ export function buildMould(M, part, mesh, o) {
     }
     // vents on the other three sides
     if (o.vents) for (const k of [1, 2, 3]) {
-      const a = Math.atan2(uy, ux) + k * Math.PI / 2, vx = Math.round(Math.cos(a)), vy = Math.round(Math.sin(a)), p = support(polys, Math.cos(a), Math.sin(a)); if (!p) continue;
+      const a = Math.atan2(uy, ux) + k * Math.PI / 2, vx = Math.round(Math.cos(a)), vy = Math.round(Math.sin(a)), p = support(polys, Math.cos(a), Math.sin(a), cores.length ? q => ![-2, 0, 2].some(j => inCores(cores, [q[0] - Math.sin(a) * j, q[1] + Math.cos(a) * j, zp], 1.5)) : null); if (!p) continue;
       if (cores.some(c => Math.abs(c.d[2]) < 0.5 && c.d[0] * Math.cos(a) + c.d[1] * Math.sin(a) > 0.7)) continue;
       const len = vx > 0 ? X1 - p[0] : vx < 0 ? p[0] - X0 : vy > 0 ? Y1 - p[1] : p[1] - Y0;
       vents.push(K(K(Manifold.cube([len + 2, 4, o.ventD + 0.001])).translate([-1, -2, -o.ventD]).rotate([0, 0, Math.atan2(vy, vx) / D2R])).translate([p[0], p[1], zp]));
@@ -425,18 +433,34 @@ export function rotPoint(r, p) { const [x, y, z] = p; if (r[0]) { const c = Math
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 export function findCores(M, part) {
   const out = [];
+  // a point is in an enclosed hole of a slice: inside some outer outline but not in material
+  const enclosed = (polys, x, y) => { let inMat = false, inOuter = false; for (const p of polys) { if (pip([x, y], p)) { if (sArea(p) > 0) inOuter = true; inMat = !inMat; } } return inOuter && !inMat; };
   for (const D of DIRS) {
-    const r = part.rotate(D.r), rb = r.boundingBox(), ext = rb.max[2] - rb.min[2], dz = Math.min(0.8, ext * 0.03);
-    const cs = r.slice(rb.max[2] - dz), polys = cs.toPolygons(); cs.delete();
-    let rm = null, k = 0;
-    for (const poly of polys) {
-      const a = sArea(poly); if (a >= 0 || -a < 3) continue;
-      const [cx, cy] = centroid(poly); if (!pip([cx, cy], poly)) continue;
-      rm = rm || meshOf(r);
-      const hits = zHits(rm, cx, cy).filter(z => z < rb.max[2] - dz - 1e-3);
-      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity; for (const v of poly) { x0 = Math.min(x0, v[0]); x1 = Math.max(x1, v[0]); y0 = Math.min(y0, v[1]); y1 = Math.max(y1, v[1]); }
-      out.push({ name: D.n + (k ? ' ' + (k + 1) : ''), key: D.n + k, d: D.d, rot: D.r, poly: poly.map(v => [v[0], v[1]]).reverse(), cx, cy, top: rb.max[2], zEnd: hits.length ? hits[0] : null, zMin: rb.min[2], size: Math.max(x1 - x0, y1 - y0) });
-      k++;
+    const r = part.rotate(D.r), rb = r.boundingBox(), ext = rb.max[2] - rb.min[2];
+    let rm = null, k = 0; const found = [];
+    // look a few depths in from the face, so holes behind raised ribs or ridges are found too
+    const depths = [...new Set([0.8, 2, 4, ext * 0.3].map(d => Math.min(d, ext * 0.45)).map(d => +d.toFixed(2)))];
+    for (const dz of depths) {
+      const zs = rb.max[2] - dz, cs = r.slice(zs), polys = cs.toPolygons(); cs.delete();
+      for (const poly of polys) {
+        const a = sArea(poly); if (a >= 0 || -a < 3) continue;
+        const [cx, cy] = centroid(poly); if (!pip([cx, cy], poly)) continue;
+        if (found.some(f => Math.hypot(f[0] - cx, f[1] - cy) < 1)) continue;
+        rm = rm || meshOf(r);
+        const all = zHits(rm, cx, cy);
+        if (all.some(z => z > zs + 1e-3)) continue; // material above: not open to this side
+        found.push([cx, cy]);
+        const hits = all.filter(z => z < zs - 1e-3);
+        // for a hole that runs right through, find where it stops being an enclosed hole (e.g. a window through a wall)
+        let zOpen = rb.min[2];
+        if (!hits.length) {
+          let lo = zs, z = zs, step = Math.max(0.3, ext / 80);
+          while (z > rb.min[2] + 0.05) { const zz = z - step; const c2 = r.slice(zz), pp = c2.toPolygons(); c2.delete(); if (!enclosed(pp, cx, cy)) { let a2 = zz, b2 = z; for (let it = 0; it < 6; it++) { const m = (a2 + b2) / 2, c3 = r.slice(m), q3 = c3.toPolygons(); c3.delete(); if (enclosed(q3, cx, cy)) b2 = m; else a2 = m; } zOpen = (a2 + b2) / 2; break; } z = zz; }
+        }
+        let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity; for (const v of poly) { x0 = Math.min(x0, v[0]); x1 = Math.max(x1, v[0]); y0 = Math.min(y0, v[1]); y1 = Math.max(y1, v[1]); }
+        out.push({ name: D.n + (k ? ' ' + (k + 1) : ''), key: D.n + k, d: D.d, rot: D.r, poly: poly.map(v => [v[0], v[1]]).reverse(), cx, cy, top: rb.max[2], zEnd: hits.length ? hits[0] : null, zMin: rb.min[2], zOpen, size: Math.max(x1 - x0, y1 - y0) });
+        k++;
+      }
     }
     r.delete();
   }
@@ -450,6 +474,7 @@ export function findCores(M, part) {
     const x = out.find(q => q !== c && q !== o && Math.abs(dot(q.d, c.d)) < 0.5); if (x) s = dot(x.axisPt, c.d);
     c.zIn = s; o.zIn = -s; c.paired = o.paired = true;
   }
+  for (const c of out) if (c.zEnd === null && !c.paired) c.zIn = c.zOpen;
   return out;
 }
 export function inCores(cores, p, m = 0) {

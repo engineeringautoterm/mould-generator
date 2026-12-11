@@ -53,6 +53,7 @@ summary{cursor:pointer;color:var(--acc);font-size:14px;padding:4px 0}
 .ex{display:flex;gap:8px;align-items:center;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:4px 10px;font-size:13px}
 .ex input{width:110px}
 .fillbar{position:absolute;left:12px;right:12px;bottom:12px;display:flex;gap:10px;align-items:center;background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:6px 10px}
+.fillbar[hidden]{display:none}
 .fillbar input{flex:1}
 .fillbar .btn{min-height:34px;padding:4px 14px}
 #fpct{white-space:nowrap;font-variant-numeric:tabular-nums;min-width:7.5em;text-align:right}
@@ -327,7 +328,7 @@ function report(pre, post, tot, deg, draftFail, eff, mode, mach, mat) {
   const auto = k => !(k in S.over);
   $('feedMsg').innerHTML = eff.gateType === 'direct'
     ? `<b>Direct gate</b>: sprue drops straight onto the part at ${eff.directX.toFixed(1)}, ${eff.directY.toFixed(1)} mm, Ø${eff.sprueD} mm entry. ${auto('directX') ? 'Placed automatically on the thickest spot.' : 'Placed by you.'}`
-    : `<b>Side gate</b> ${eff.gateW}×${eff.gateT} mm, fed by a Ø${eff.runnerD} mm runner from the ${mode === 'vice' ? 'sprue on the split line' : 'sprue'}. ${'gateAt' in S.over ? 'Gate placed where you tapped; the sprue comes straight in from the nearest mould edge.' : auto('angle') ? 'Gate side picked automatically at the thickest wall.' : 'Gate side set by you.'}`;
+    : `<b>Side gate</b> ${eff.gateW}×${eff.gateT} mm, fed by a Ø${eff.runnerD} mm runner from the ${mode === 'vice' ? 'sprue on the split line' : 'sprue'}. ${'gateAt' in S.over ? 'Gate placed where you tapped; the sprue comes straight in from the nearest mould edge.' : auto('angle') ? 'Gate placed automatically near the middle of the part, clear of inserts.' : 'Gate side set by you.'}`;
   // readouts
   const i = res.info, vol = (i.partVol + i.feedVol) / 1000, g = vol * DENS[S.plastic], frac = vol / mach.shot;
   $('shot').textContent = vol.toFixed(1) + ' cm³'; $('shot').style.color = frac > 1 ? css('--bad') : frac > 0.85 ? css('--warn') : '';
