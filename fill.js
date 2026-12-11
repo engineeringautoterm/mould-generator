@@ -143,7 +143,7 @@ export function simulate(M, part, chan, o) {
   }
   const clusters = [];
   for (const id of traps.sort((p, q) => time[q] - time[p])) { if (frac[id] < 0.5) continue; const p = pos(id); if (clusters.some(c => Math.hypot(c.p[0] - p[0], c.p[1] - p[1], c.p[2] - p[2]) < 7)) continue; clusters.push({ p, f: frac[id] }); if (clusters.length >= 6) break; }
-  for (const c of clusters) { c.vented = Math.abs(c.p[2] - o.zp) < Math.max(1, 2 * h) || (o.nearInsert ? o.nearInsert(c.p) : false); }
+  for (const c of clusters) { c.vented = (o.onSplit ? o.onSplit(c.p) : Math.abs(c.p[2] - o.zp) < Math.max(1, 2 * h)) || (o.nearInsert ? o.nearInsert(c.p) : false); }
   // weld lines: neighbouring voxels reached at the same moment from opposite directions
   const weld = []; const dir = id => { const p = par[id]; if (p < 0) return null; const a = pos(id), b = pos(p), l = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) || 1; return [(a[0] - b[0]) / l, (a[1] - b[1]) / l, (a[2] - b[2]) / l]; };
   const tol = 2 * h * 1.0;

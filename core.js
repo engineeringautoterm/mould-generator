@@ -468,18 +468,19 @@ export function stlBinary(mesh, flip) {
 
 // ---------- core inserts (loose cores for bores, e.g. a coolant tee) ----------
 // only bores across the opening direction need loose inserts; holes along it are formed by the halves
-const DIRS = [{ n: '+X', d: [1, 0, 0], r: [0, -90, 0] }, { n: '−X', d: [-1, 0, 0], r: [0, 90, 0] }, { n: '+Y', d: [0, 1, 0], r: [90, 0, 0] }, { n: '−Y', d: [0, -1, 0], r: [-90, 0, 0] }];
+const DIRS = [{ n: '+X', d: [1, 0, 0], r: [0, -90, 0] }, { n: '−X', d: [-1, 0, 0], r: [0, 90, 0] }, { n: '+Y', d: [0, 1, 0], r: [90, 0, 0] }, { n: '−Y', d: [0, -1, 0], r: [-90, 0, 0] }, { n: 'top', d: [0, 0, 1], r: [0, 0, 0] }, { n: 'bottom', d: [0, 0, -1], r: [180, 0, 0] }];
 const sArea = q => q.reduce((a, v, i) => { const w = q[(i + 1) % q.length]; return a + v[0] * w[1] - w[0] * v[1]; }, 0) / 2;
 function centroid(q) { let cx = 0, cy = 0, A = 0; q.forEach((v, i) => { const w = q[(i + 1) % q.length], c = v[0] * w[1] - w[0] * v[1]; A += c; cx += (v[0] + w[0]) * c; cy += (v[1] + w[1]) * c; }); return [cx / (3 * A), cy / (3 * A)]; }
 function pip(p, q) { let ins = false; for (let i = 0, j = q.length - 1; i < q.length; j = i++) { const a = q[i], b = q[j]; if ((a[1] > p[1]) !== (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]) ins = !ins; } return ins; }
 function polyDist(p, q) { let m = Infinity; for (let i = 0, j = q.length - 1; i < q.length; j = i++) m = Math.min(m, distSeg(p, q[j], q[i])); return m; }
 export function rotPoint(r, p) { const [x, y, z] = p; if (r[0]) { const c = Math.cos(r[0] * D2R), s = Math.sin(r[0] * D2R); return [x, y * c - z * s, y * s + z * c]; } if (r[1]) { const c = Math.cos(r[1] * D2R), s = Math.sin(r[1] * D2R); return [x * c + z * s, y, -x * s + z * c]; } return [x, y, z]; }
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-export function findCores(M, part) {
+export function findCores(M, part, names = ['+X', '−X', '+Y', '−Y']) {
   const out = [];
   // a point is in an enclosed hole of a slice: inside some outer outline but not in material
   const enclosed = (polys, x, y) => { let inMat = false, inOuter = false; for (const p of polys) { if (pip([x, y], p)) { if (sArea(p) > 0) inOuter = true; inMat = !inMat; } } return inOuter && !inMat; };
   for (const D of DIRS) {
+    if (!names.includes(D.n)) continue;
     const r = part.rotate(D.r), rb = r.boundingBox(), ext = rb.max[2] - rb.min[2];
     let rm = null, k = 0; const found = [];
     // look a few depths in from the face, so holes behind raised ribs or ridges are found too
