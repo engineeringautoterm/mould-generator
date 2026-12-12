@@ -227,7 +227,7 @@ summary{cursor:pointer;color:var(--acc);font-size:14px;padding:4px 0}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
 <div id="sheetOv" hidden style="position:fixed;inset:0;z-index:50;background:rgba(10,15,25,.55);display:flex;flex-direction:column;padding:12px;gap:8px">
-  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><button class="btn pri" id="sheetPrint">Print / save as PDF</button><button class="btn" id="sheetDl">Download the sheet</button><button class="btn" id="sheetClose">Close</button><span id="sheetNote" class="meta" style="color:#fff"></span></div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><button class="btn pri" id="sheetPrint">Save as PDF</button><button class="btn" id="sheetDl">Download the sheet</button><button class="btn" id="sheetClose">Close</button><span id="sheetNote" class="meta" style="color:#fff"></span></div>
   <form id="drawForm" hidden style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:6px 10px;background:#fff;border-radius:8px;padding:8px 10px;font-size:12px">
     <label>Mould name<input name="name" class="dfi"></label>
     <label>Drawing number<input name="number" class="dfi" placeholder="e.g. F108"></label>
@@ -759,7 +759,47 @@ function sheetHTML() {
 }
 $('sheetBtn').onclick = () => { if (!res) return; $('drawForm').hidden = true; const h = sheetHTML(); $('sheetFrame').srcdoc = h; $('sheetOv').hidden = false; $('sheetNote').textContent = ''; docLast = { html: h, name: (S.name || 'part').replace(/[^\w\- ]/g, '') + '_setup-sheet.html' }; };
 $('sheetClose').onclick = () => { $('sheetOv').hidden = true; };
-$('sheetPrint').onclick = () => { try { $('sheetFrame').contentWindow.focus(); $('sheetFrame').contentWindow.print(); } catch (e) { $('sheetNote').textContent = 'Printing is blocked here: download the sheet and print it from your browser.'; } };
+// PDF: built here (printing is blocked inside the claude.ai viewer). Drawings stay vector; the setup sheet is a picture of the page.
+const loadScript = src => new Promise((ok, no) => { const el = document.createElement('script'); el.src = src; el.onload = ok; el.onerror = () => no(new Error('could not load ' + src)); document.head.appendChild(el); });
+let pdfLibs = null;
+function pdfReady() { return pdfLibs ??= (async () => {
+  if (!window.jspdf) await loadScript('lib/jspdf.umd.min.js');
+  if (!window.jspdf.jsPDF.API.svg) await loadScript('lib/svg2pdf.umd.min.js');
+  const b64 = async u => { const b = new Uint8Array(await (await fetch(u)).arrayBuffer()); let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000)); return btoa(s); };
+  return { reg: await b64('lib/dejavu.ttf'), bold: await b64('lib/dejavu-bold.ttf') }; })().catch(e => { pdfLibs = null; throw e; }); }
+function pdfDoc(fonts, opt) { const doc = new window.jspdf.jsPDF({ unit: 'mm', compress: true, ...opt });
+  doc.addFileToVFS('DejaVu.ttf', fonts.reg); doc.addFont('DejaVu.ttf', 'DejaVu', 'normal'); doc.addFileToVFS('DejaVu-Bold.ttf', fonts.bold); doc.addFont('DejaVu-Bold.ttf', 'DejaVu', 'bold'); doc.setFont('DejaVu'); return doc; }
+async function drawingsPdf(pages, note) {
+  const fonts = await pdfReady(), doc = pdfDoc(fonts, { orientation: 'landscape', format: 'a3' }), host = document.createElement('div');
+  host.style.cssText = 'position:fixed;left:-10000px;top:0;width:420mm;height:297mm;overflow:hidden'; document.body.appendChild(host);
+  try {
+    for (let k = 0; k < pages.length; k++) {
+      note(`Making the PDF: sheet ${k + 1} of ${pages.length}…`);
+      host.innerHTML = pages[k].replace(/Arial,Helvetica,sans-serif/g, 'DejaVu').replace(/⌴/g, 'CB ').replace(/⌵/g, 'CSK ');
+      if (k) doc.addPage('a3', 'landscape');
+      await doc.svg(host.firstElementChild, { x: 0, y: 0, width: 420, height: 297 });
+      await new Promise(r => setTimeout(r, 0));
+    }
+  } finally { host.remove(); }
+  return doc.output('arraybuffer');
+}
+async function sheetPdf(note) {
+  if (!window.html2canvas) await loadScript('lib/html2canvas.min.js');
+  const fonts = await pdfReady(), d = $('sheetFrame').contentDocument; note('Making the PDF…');
+  const cv = await window.html2canvas(d.body, { scale: 2, backgroundColor: '#ffffff', windowWidth: d.documentElement.scrollWidth });
+  const doc = pdfDoc(fonts, { format: 'a4' }), W = 182, Hp = 269, pxPerMm = cv.width / W, sliceH = Math.floor(Hp * pxPerMm);
+  for (let y = 0, k = 0; y < cv.height; y += sliceH, k++) {
+    const h = Math.min(sliceH, cv.height - y), c = document.createElement('canvas'); c.width = cv.width; c.height = h; c.getContext('2d').drawImage(cv, 0, y, cv.width, h, 0, 0, cv.width, h);
+    if (k) doc.addPage('a4'); doc.addImage(c.toDataURL('image/jpeg', 0.92), 'JPEG', 14, 14, W, h / pxPerMm);
+  }
+  return doc.output('arraybuffer');
+}
+$('sheetPrint').onclick = async () => {
+  if (!docLast) return; const b = $('sheetPrint'), note = t => { $('sheetNote').textContent = t; }, before = $('sheetNote').textContent;
+  b.disabled = true;
+  try { const buf = docLast.pages ? await drawingsPdf(docLast.pages, note) : await sheetPdf(note); await save(buf, docLast.name.replace(/\.html$/, '.pdf'), 'application/pdf'); note($('dlStatus').textContent.startsWith('Saved') ? $('dlStatus').textContent : before + ' · ' + $('dlStatus').textContent); }
+  catch (e) { console.error(e); note('Could not make the PDF: ' + e.message + '. Download the sheet and print it from your browser instead.'); }
+  b.disabled = false; };
 $('sheetDl').onclick = () => docLast && save(new TextEncoder().encode(docLast.html), docLast.name);
 // ---------- drawing set: assembly + one sheet per piece ----------
 let docLast = null;
@@ -826,7 +866,7 @@ $('drawBtn').onclick = () => {
     try {
       const pages = drawingSet();
       const html = `<!doctype html><html><head><meta charset="utf-8"><title>Drawings ${S.name}</title><style>@page{size:A3 landscape;margin:0}body{margin:0;background:#8a8f98}.pg{width:420mm;height:297mm;margin:12px auto;background:#fff;box-shadow:0 2px 10px rgba(0,0,0,.25);page-break-after:always;break-after:page}.pg svg{display:block;width:420mm;height:297mm}@media print{body{background:#fff}.pg{margin:0;box-shadow:none}}</style></head><body>${pages.map(s => `<div class="pg">${s}</div>`).join('')}</body></html>`;
-      docLast = { html, name: (S.name || 'part').replace(/[^\w\- ]/g, '') + '_drawings.html' };
+      docLast = { html, pages, name: (S.name || 'part').replace(/[^\w\- ]/g, '') + '_drawings.html' };
       $('sheetFrame').srcdoc = html; $('sheetOv').hidden = false; $('sheetNote').textContent = `${pages.length} sheets, A3 · fill in the names below and press Update`; fillDrawForm(); $('drawForm').hidden = false;
     } catch (e) { console.error(e); $('sheetNote').textContent = 'Could not make the drawings: ' + e.message; }
     $('busy').hidden = true;
@@ -858,11 +898,11 @@ function endPick() { S.picking = false; $('pick').classList.remove('on'); $('pic
 
 // downloads
 const dlP = window.claude?.use ? window.claude.use('downloads').catch(() => null) : Promise.resolve(null);
-async function save(buf, name) {
+async function save(buf, name, type = 'model/stl') {
   const dl = await dlP; const st = $('dlStatus');
-  if (dl) { try { await dl.save({ filename: name, data: new Blob([buf]) }); st.textContent = 'Saved ' + name; } catch (e) { st.textContent = e.code === 'declined' ? 'Download cancelled.' : e.code === 'rate_limited' ? 'One download at a time: try again in a moment.' : 'Could not save here: ' + (e.message || e.code); } return; }
+  if (dl) { try { await dl.save({ filename: name, data: new Blob([buf], { type }) }); st.textContent = 'Saved ' + name; } catch (e) { st.textContent = e.code === 'declined' ? 'Download cancelled.' : e.code === 'rate_limited' ? 'One download at a time: try again in a moment.' : 'Could not save here: ' + (e.message || e.code); } return; }
   if (window.claude?.use) { st.textContent = 'Downloads are not available in this view.'; return; }
-  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([buf], { type: 'model/stl' })); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000); }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([buf], { type })); a.download = name; document.body.appendChild(a); a.click(); st.textContent = 'Saved ' + name; setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000); }
 const nm = s => (S.name || 'part').replace(/[^\w\- ]/g, '') + '_' + S.mach + '_' + S.mat + '_' + s + '.stl';
 $('dlPieces').addEventListener('click', e => { const b = e.target.closest('button'); if (!b || !res) return; const p = res.pieces[+b.dataset.i]; if (p) save(p.exp(), nm(p.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/-+$/, ''))); });
 $('dlCores').addEventListener('click', e => { const b = e.target.closest('button'); if (!b || !res) return; const c = res.cores[+b.dataset.i]; if (!c) return;

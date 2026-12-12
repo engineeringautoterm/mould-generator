@@ -135,7 +135,7 @@ function dimLine(x1, y1, x2, y2, nx, ny, off, text) {
   const ah = (px, py, dx, dy) => { const L = Math.hypot(dx, dy) || 1, ux = dx / L, uy = dy / L; return `<path d="M${px},${py} l${(-ux * 2.2 - uy * 0.7).toFixed(2)},${(-uy * 2.2 + ux * 0.7).toFixed(2)} l${(uy * 1.4).toFixed(2)},${(-ux * 1.4).toFixed(2)}z" fill="#000"/>`; };
   const rot = Math.abs(ang) > 90 ? ang + 180 : ang;
   return `<line x1="${x1 + nx}" y1="${y1 + ny}" x2="${ax + nx * 1.5}" y2="${ay + ny * 1.5}" class="dim"/><line x1="${x2 + nx}" y1="${y2 + ny}" x2="${bx + nx * 1.5}" y2="${by + ny * 1.5}" class="dim"/><line x1="${ax}" y1="${ay}" x2="${bx}" y2="${by}" class="dim"/>${ah(ax, ay, ax - bx, ay - by)}${ah(bx, by, bx - ax, by - ay)}
-    <text x="${mx + nx * 1.3}" y="${my + ny * 1.3}" class="dt" text-anchor="middle" dominant-baseline="${ny > 0.5 ? 'hanging' : 'auto'}" transform="rotate(${rot.toFixed(1)} ${mx + nx * 1.3} ${my + ny * 1.3})">${esc(text)}</text>`;
+    <text x="${mx + nx * 1.3}" y="${my + ny * 1.3 + (ny > 0.5 ? 2.2 : 0)}" class="dt" text-anchor="middle" transform="rotate(${rot.toFixed(1)} ${mx + nx * 1.3} ${my + ny * 1.3})">${esc(text)}</text>`;
 }
 
 // place the views of a piece, pick a scale, return SVG body and the transform per view
