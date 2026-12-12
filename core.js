@@ -402,7 +402,7 @@ export function autoFeed(part, mesh, zp, mode, machine, mat, cores = []) {
 }
 
 // ---------- build mould ----------
-export function buildMould(M, part, mesh, o) {
+function buildMould1(M, part, mesh, o) {
   const { Manifold } = M, zp = o.zp, mat = MOULD_MATS[o.mat], keep = [];
   let b = part.boundingBox();
   const K = m => { keep.push(m); return m; };
@@ -751,23 +751,63 @@ export function buildMould(M, part, mesh, o) {
         for (const c of cores) { if (Math.abs(c.d[2]) > 0.5) continue; const px = -c.d[1], py = c.d[0], lat = Math.abs((x - c.axisPt[0]) * px + (y - c.axisPt[1]) * py), along = (x - c.axisPt[0]) * c.d[0] + (y - c.axisPt[1]) * c.d[1]; if (along > 0 && lat < c.hs / 2 + rh + 2) return false; }
         return true;
       };
-      const used = []; // spacing holds across faces too, or two slots near a corner cut it off
-      for (const [fi, [fx, fy]] of faces.entries()) {
-        if (fi >= 2 && slots.length >= 4) break;
-        let n = 0;
-        for (const t of [0.25, 0.75, 0.15, 0.85, 0.35, 0.65, 0.5, 0.1, 0.9, 0.2, 0.8, 0.3, 0.7, 0.4, 0.6, 0.45, 0.55]) {
-          if (n >= 2) break;
-          const x = fx ? (fx < 0 ? X0 + inset : X1 - inset) : X0 + (X1 - X0) * t, y = fy ? (fy < 0 ? Y0 + inset : Y1 - inset) : Y0 + (Y1 - Y0) * t;
-          if (!okSlot(x, y) || used.some(u => Math.hypot(u[0] - x, u[1] - y) < 18 + (u[2] !== fx || u[3] !== fy ? 2 * inset : 0))) continue;
-          used.push([x, y, fx, fy]); n++; (info.slotXY = info.slotXY || []).push([+x.toFixed(2), +y.toFixed(2), fx, fy]);
-          // local slot opens toward +Y; turn it to face the side it opens to
-          const yaw = fy > 0 ? 0 : fy < 0 ? 180 : fx > 0 ? -90 : 90;
-          slots.push(K(K(clampSlot(M, Z1 - Z0, bolt, inset + 1).rotate([0, 0, yaw])).translate([x, y, Z0])));
-          F.push({ piece: 'A', face: 'back', type: 'slot', x, y, dir: [fx, fy], d: 2 * CLAMP_BOLT.r, cb: CLAMP_BOLT.headD + 4 * CLAMP_BOLT.clr, cbDepth: bolt.hd, note: `U-slot open to the side, head pocket Ø${(CLAMP_BOLT.headD + 4 * CLAMP_BOLT.clr).toFixed(1)} × ${bolt.hd.toFixed(1)} deep` });
-          F.push({ piece: 'B', face: 'back', type: 'slot', x, y, dir: [fx, fy], d: 2 * CLAMP_BOLT.r, nut: CLAMP_BOLT.nutAF + CLAMP_BOLT.clr, nutDepth: bolt.nd, note: `U-slot open to the side, nut pocket ${(CLAMP_BOLT.nutAF + CLAMP_BOLT.clr).toFixed(2)} wide × ${bolt.nd.toFixed(1)} deep` });
-        }
+      // the injection pressure pushes the halves apart over the whole cavity, so the bolts must surround it:
+      // try every set of 4 free spots round the block and keep the one that best encloses the middle of the cavity
+      const W = X1 - X0, Dd = Y1 - Y0, cx0 = (ext[0] + ext[2]) / 2, cy0 = (ext[1] + ext[3]) / 2, size = Math.min(W, Dd);
+      const ts = []; for (let t = 0.1; t < 0.905; t += 0.05) ts.push(+t.toFixed(2));
+      const cand = [];
+      for (const [fx, fy] of faces) for (const t of ts) {
+        const x = fx ? (fx < 0 ? X0 + inset : X1 - inset) : X0 + W * t, y = fy ? (fy < 0 ? Y0 + inset : Y1 - inset) : Y0 + Dd * t;
+        if (okSlot(x, y)) cand.push({ x, y, fx, fy, a: Math.atan2(y - cy0, x - cx0) });
       }
-      if (!slots.length) info.warnings.push('No clear spot for clamping screw slots on the long sides.');
+      // spacing: 18 mm apart; on two sides that meet, not both near the shared corner (that would cut the corner off)
+      const cornerGap = inset + 2 * rh + 3;
+      const far = (p, q) => {
+        if (Math.hypot(p.x - q.x, p.y - q.y) < 18) return false;
+        if (!(p.fx && q.fy) && !(p.fy && q.fx)) return true;
+        const [a, c] = p.fx ? [p, q] : [q, p]; // a on a side face (x), c on an end face (y)
+        const nearA = c.fy > 0 ? Y1 - a.y : a.y - Y0, nearC = a.fx > 0 ? X1 - c.x : c.x - X0;
+        return nearA > cornerGap || nearC > cornerGap;
+      };
+      // how well a set holds the cavity shut: the middle well inside the bolt polygon, bolts' centre near the middle, every cavity corner near a bolt
+      const corners = [[ext[0], ext[1]], [ext[2], ext[1]], [ext[0], ext[3]], [ext[2], ext[3]]];
+      const score = set => {
+        const s2 = [...set].sort((p, q) => p.a - q.a); let inside = Infinity;
+        for (let i = 0; i < s2.length; i++) { const p = s2[i], q = s2[(i + 1) % s2.length], ex = q.x - p.x, ey = q.y - p.y, L = Math.hypot(ex, ey) || 1; inside = Math.min(inside, ((cx0 - p.x) * ey - (cy0 - p.y) * ex) / L * -1); }
+        const mx = set.reduce((t, p) => t + p.x, 0) / set.length - cx0, my = set.reduce((t, p) => t + p.y, 0) / set.length - cy0;
+        const reach = Math.max(...corners.map(([x, y]) => Math.min(...set.map(p => Math.hypot(p.x - x, p.y - y)))));
+        return (inside - Math.hypot(mx, my) - 0.35 * reach) / size + (inside > 0.12 * size ? 1 : 0);
+      };
+      let best = null;
+      const pick = (k, from, set) => {
+        if (set.length === k) { const sc = score(set); if (!best || sc > best.sc) best = { sc, set: [...set] }; return; }
+        for (let i = from; i < cand.length; i++) if (set.every(q => far(q, cand[i]))) { set.push(cand[i]); pick(k, i + 1, set); set.pop(); }
+      };
+      if (cand.length >= 4) pick(4, 0, []);
+      if (!best && cand.length >= 3) pick(3, 0, []);
+      if (!best && cand.length) { const set = []; for (const c of cand) if (set.every(q => far(q, c))) set.push(c); best = { sc: -9, set: set.slice(0, 2) }; }
+      const chosen = best ? best.set : [];
+      // long or crowded moulds: add slots (up to 6, or 8 on big blocks) where a stretch of the cavity edge is still far from any bolt
+      const reachOf = set => corners.concat([[ext[0], cy0], [ext[2], cy0], [cx0, ext[1]], [cx0, ext[3]]]).reduce((t, [x, y]) => t + Math.max(0, Math.min(...set.map(p => Math.hypot(p.x - x, p.y - y))) - 30), 0);
+      const maxSlots = Math.max(W, Dd) > 110 ? 8 : 6;
+      while (chosen.length >= 3 && chosen.length < maxSlots) {
+        const r0 = reachOf(chosen); if (r0 < 0.5) break;
+        let add = null; for (const c of cand) if (!chosen.includes(c) && chosen.every(q => far(q, c))) { const r = reachOf([...chosen, c]); if (r < r0 - 4 && (!add || r < add.r)) add = { c, r }; }
+        if (!add) break; chosen.push(add.c);
+      }
+      const pts8 = corners.concat([[ext[0], cy0], [ext[2], cy0], [cx0, ext[1]], [cx0, ext[3]]]), maxReach = chosen.length ? Math.max(...pts8.map(([x, y]) => Math.min(...chosen.map(p => Math.hypot(p.x - x, p.y - y))))) : Infinity;
+      if (!chosen.length || !(best.sc > 1) || maxReach > 35) info.slotsUneven = true;
+      if (chosen.length && best.sc > 1 && maxReach > 35) info.warnings.push(`One edge of the cavity is ${maxReach.toFixed(0)} mm from the nearest clamping bolt; it may open and flash there. A wider side wall makes room for more slots.`);
+      if (chosen.length && !(best.sc > 1)) info.warnings.push('The clamping slots cannot surround the cavity evenly (sprue, pins or strips are in the way); the far side may open and flash. Make the side wall wider or clamp the mould in a vice as well.');
+      for (const { x, y, fx, fy } of chosen) {
+        (info.slotXY = info.slotXY || []).push([+x.toFixed(2), +y.toFixed(2), fx, fy]);
+        // local slot opens toward +Y; turn it to face the side it opens to
+        const yaw = fy > 0 ? 0 : fy < 0 ? 180 : fx > 0 ? -90 : 90;
+        slots.push(K(K(clampSlot(M, Z1 - Z0, bolt, inset + 1).rotate([0, 0, yaw])).translate([x, y, Z0])));
+        F.push({ piece: 'A', face: 'back', type: 'slot', x, y, dir: [fx, fy], d: 2 * CLAMP_BOLT.r, cb: CLAMP_BOLT.headD + 4 * CLAMP_BOLT.clr, cbDepth: bolt.hd, note: `U-slot open to the side, head pocket Ø${(CLAMP_BOLT.headD + 4 * CLAMP_BOLT.clr).toFixed(1)} × ${bolt.hd.toFixed(1)} deep` });
+        F.push({ piece: 'B', face: 'back', type: 'slot', x, y, dir: [fx, fy], d: 2 * CLAMP_BOLT.r, nut: CLAMP_BOLT.nutAF + CLAMP_BOLT.clr, nutDepth: bolt.nd, note: `U-slot open to the side, nut pocket ${(CLAMP_BOLT.nutAF + CLAMP_BOLT.clr).toFixed(2)} wide × ${bolt.nd.toFixed(1)} deep` });
+      }
+      if (!slots.length) { info.slotsUneven = true; info.warnings.push('No clear spot for clamping screw slots.'); }
       else info.slotBolt = bolt;
     }
   }
@@ -791,6 +831,22 @@ export function buildMould(M, part, mesh, o) {
   for (const k of keep) { try { k.delete(); } catch (e) { } }
   info.cores = coreOut.length;
   return { A, B, info, chanMesh, cores: coreOut, pins: pinOut, partAllMesh: info.copies ? mesh : null };
+}
+// the clamping bolts hold the halves shut against the injection pressure, so they must surround the cavity;
+// when the walls are too crowded for that, widen them (4 then 8 mm) and keep the first mould that clamps evenly
+export function buildMould(M, part, mesh, o) {
+  const r = buildMould1(M, part, mesh, o);
+  if (!o.slots || o.autoWall === false || !r.info.slotsUneven) return r;
+  for (const add of [4, 8]) {
+    const r2 = buildMould1(M, part, mesh, { ...o, wall: o.wall + add });
+    if (!r2.info.slotsUneven) {
+      for (const h of [r.A, r.B]) try { h.delete(); } catch (e) { }
+      r2.info.wallAdded = add; r2.info.warnings.unshift(`Side wall widened by ${add} mm (to ${o.wall + add} mm) so the clamping slots can surround the cavity and hold it shut.`);
+      return r2;
+    }
+    for (const h of [r2.A, r2.B]) try { h.delete(); } catch (e) { }
+  }
+  return r;
 }
 function segX(p1, p2, p3, p4) { const d = (p2[0] - p1[0]) * (p4[1] - p3[1]) - (p2[1] - p1[1]) * (p4[0] - p3[0]); if (Math.abs(d) < 1e-12) return false; const t = ((p3[0] - p1[0]) * (p4[1] - p3[1]) - (p3[1] - p1[1]) * (p4[0] - p3[0])) / d, u = ((p3[0] - p1[0]) * (p2[1] - p1[1]) - (p3[1] - p1[1]) * (p2[0] - p1[0])) / d; return t > 0 && t < 1 && u >= 0 && u <= 1; }
 function distSeg(p, a, b) { const dx = b[0] - a[0], dy = b[1] - a[1], l = dx * dx + dy * dy; let t = l ? ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l : 0; t = Math.max(0, Math.min(1, t)); return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy); }
