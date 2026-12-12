@@ -54,6 +54,7 @@ summary{cursor:pointer;color:var(--acc);font-size:14px;padding:4px 0}
 .ex input{width:110px}
 .fillbar{position:absolute;left:12px;right:12px;bottom:12px;display:flex;gap:10px;align-items:center;background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:6px 10px}
 .fillbar[hidden]{display:none!important}
+#drawForm label{display:flex;flex-direction:column;gap:2px;color:#333}#drawForm .dfi{font:inherit;padding:4px 6px;border:1px solid #c5cad3;border-radius:5px}
 .fillbar input{flex:1}
 .fillbar .btn{min-height:34px;padding:4px 14px}
 #fpct{white-space:nowrap;font-variant-numeric:tabular-nums;min-width:7.5em;text-align:right}
@@ -227,6 +228,19 @@ summary{cursor:pointer;color:var(--acc);font-size:14px;padding:4px 0}
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
 <div id="sheetOv" hidden style="position:fixed;inset:0;z-index:50;background:rgba(10,15,25,.55);display:flex;flex-direction:column;padding:12px;gap:8px">
   <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><button class="btn pri" id="sheetPrint">Print / save as PDF</button><button class="btn" id="sheetDl">Download the sheet</button><button class="btn" id="sheetClose">Close</button><span id="sheetNote" class="meta" style="color:#fff"></span></div>
+  <form id="drawForm" hidden style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:6px 10px;background:#fff;border-radius:8px;padding:8px 10px;font-size:12px">
+    <label>Mould name<input name="name" class="dfi"></label>
+    <label>Drawing number<input name="number" class="dfi" placeholder="e.g. F108"></label>
+    <label>Revision<input name="rev" class="dfi" placeholder="A"></label>
+    <label>Company<input name="company" class="dfi" placeholder="Autoterm"></label>
+    <label>Drawn by<input name="drawnBy" class="dfi"></label>
+    <label>Checked by<input name="checkedBy" class="dfi"></label>
+    <label>Material of the halves<input name="matHalf" class="dfi"></label>
+    <label>Material of strips<input name="matStrip" class="dfi"></label>
+    <label>Material of inserts<input name="matInsert" class="dfi"></label>
+    <label>General tolerance<input name="tolerance" class="dfi" placeholder="ISO 2768-m"></label>
+    <div style="display:flex;align-items:end;gap:6px"><button class="btn pri" type="submit">Update drawings</button><button class="btn" type="button" id="drawReset">Defaults</button></div>
+  </form>
   <iframe id="sheetFrame" title="Setup sheet" style="flex:1;border:0;border-radius:8px;background:#fff;width:100%"></iframe>
 </div>
 <script type="module">
@@ -362,7 +376,7 @@ function renderCalib() {
 }
 renderCalib();
 // ---------- projects: the part plus every setting, in one file ----------
-const PROJ_KEYS = ['mach', 'mat', 'mode', 'plastic', 'units', 'orient', 'orient3', 'draft', 'draftDeg', 'over', 'adv', 'vents', 'slots', 'bolts', 'pry', 'coreOff', 'ventAt', 'ventLast', 'ventLastGates', 'gateN', 'pins', 'cav', 'marks', 'gateStyle', 'calib'];
+const PROJ_KEYS = ['drawInfo', 'mach', 'mat', 'mode', 'plastic', 'units', 'orient', 'orient3', 'draft', 'draftDeg', 'over', 'adv', 'vents', 'slots', 'bolts', 'pry', 'coreOff', 'ventAt', 'ventLast', 'ventLastGates', 'gateN', 'pins', 'cav', 'marks', 'gateStyle', 'calib'];
 function b64(u8) { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); }
 function unb64(t) { const bin = atob(t), b = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i); return b; }
 $('projSave').onclick = () => {
@@ -743,44 +757,67 @@ function sheetHTML() {
   ${warn.length ? `<h2 class="warn">Check these</h2><ul class="warn">${warn.map(w => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
   <p class="sub" style="margin-top:16px">Made by the mould generator. Simplified checks: a guide, not a flow simulation.</p></body></html>`;
 }
-$('sheetBtn').onclick = () => { if (!res) return; const h = sheetHTML(); $('sheetFrame').srcdoc = h; $('sheetOv').hidden = false; $('sheetNote').textContent = ''; docLast = { html: h, name: (S.name || 'part').replace(/[^\w\- ]/g, '') + '_setup-sheet.html' }; };
+$('sheetBtn').onclick = () => { if (!res) return; $('drawForm').hidden = true; const h = sheetHTML(); $('sheetFrame').srcdoc = h; $('sheetOv').hidden = false; $('sheetNote').textContent = ''; docLast = { html: h, name: (S.name || 'part').replace(/[^\w\- ]/g, '') + '_setup-sheet.html' }; };
 $('sheetClose').onclick = () => { $('sheetOv').hidden = true; };
 $('sheetPrint').onclick = () => { try { $('sheetFrame').contentWindow.focus(); $('sheetFrame').contentWindow.print(); } catch (e) { $('sheetNote').textContent = 'Printing is blocked here: download the sheet and print it from your browser.'; } };
 $('sheetDl').onclick = () => docLast && save(new TextEncoder().encode(docLast.html), docLast.name);
 // ---------- drawing set: assembly + one sheet per piece ----------
 let docLast = null;
 const mapMesh = (m, fn) => { const v = new Float32Array(m.vert.length); for (let i = 0; i < v.length; i += 3) { const q = fn([m.vert[i], m.vert[i + 1], m.vert[i + 2]]); v[i] = q[0]; v[i + 1] = q[1]; v[i + 2] = q[2]; } return { vert: v, tri: m.tri, face: m.face }; };
+// drawing title block settings: per project, with company and names remembered on this device
+const DI_KEY = 'mouldgen.drawinfo';
+function drawDefaults() { const alu = S.mat === 'alu'; return { name: S.name || 'part', number: (S.name || 'part').replace(/[^\w\- ]/g, '').slice(0, 24) || 'mould', rev: 'A', company: '', drawnBy: '', checkedBy: '', matHalf: alu ? 'Aluminium EN AW-6082 or 7075' : 'SLA high-temperature resin', matStrip: 'Steel S235 / aluminium flat', matInsert: alu ? 'Aluminium or tool steel' : 'SLA high-temperature resin', tolerance: 'ISO 2768-m' }; }
+function drawInfo() { let dev = {}; try { dev = JSON.parse(localStorage.getItem(DI_KEY) || '{}'); } catch (e) {} const d = drawDefaults(), o = { ...d, ...dev, ...(S.drawInfo || {}) }; for (const k in o) if (o[k] === '' && d[k]) o[k] = d[k]; return o; }
+function fillDrawForm() { const f = $('drawForm'), di = drawInfo(); for (const el of f.querySelectorAll('input')) el.value = di[el.name] ?? ''; }
+$('drawForm').addEventListener('submit', e => { e.preventDefault(); const f = $('drawForm'), d = drawDefaults(), o = {};
+  for (const el of f.querySelectorAll('input')) { const v = el.value.trim(); if (v && v !== d[el.name]) o[el.name] = v; }
+  S.drawInfo = o; try { const dev = {}; for (const k of ['company', 'drawnBy', 'checkedBy']) if (o[k]) dev[k] = o[k]; localStorage.setItem(DI_KEY, JSON.stringify(dev)); } catch (e) {}
+  $('drawBtn').click(); });
+$('drawReset').onclick = () => { S.drawInfo = {}; try { localStorage.removeItem(DI_KEY); } catch (e) {} fillDrawForm(); $('drawBtn').click(); };
 function drawingSet() {
-  const i = res.info, today = new Date().toISOString().slice(0, 10), base = (S.name || 'part').replace(/[^\w\- ]/g, '').slice(0, 24) || 'mould', alu = S.mat === 'alu';
-  const matName = alu ? 'Aluminium EN AW-6082 or 7075' : 'SLA high-temperature resin', items = [];
+  const i = res.info, today = new Date().toISOString().slice(0, 10), di = drawInfo(), base = di.number, alu = S.mat === 'alu';
+  const matName = di.matHalf, items = [], asm = [];
   const notesHalf = [`Cavity, ${res.three ? 'core' : 'core, runner'} and vents: ${alu ? 'machine from the 3D model (CNC tab)' : 'print from the 3D model'}; they are not dimensioned here.`, 'Split faces flat within 0.02 mm; break other sharp edges 0.3 × 45°.', ...(alu ? ['Ream dowel and pin holes to H7 after machining.'] : ['Holes are printed with clearance; ream if tight.'])];
   for (const p of res.pieces) {
-    let mesh = C.meshFaces(p.man), feats = [];
+    const raw = C.meshFaces(p.man); let mesh = raw, feats = [];
     if (!res.three) {
-      if (p.key === 'A') { mesh = mapMesh(mesh, q => [q[0], -q[1], -q[2]]); feats = (i.features || []).filter(f => f.piece === 'A').map(f => ({ ...f, y: -f.y, dir: f.dir ? [f.dir[0], -f.dir[1]] : f.dir })); }
+      if (p.key === 'A') { mesh = mapMesh(raw, q => [q[0], -q[1], -q[2]]); feats = (i.features || []).filter(f => f.piece === 'A').map(f => ({ ...f, y: -f.y, dir: f.dir ? [f.dir[0], -f.dir[1]] : f.dir })); }
       else feats = (i.features || []).filter(f => f.piece === 'B');
-    } else if (p.print) { const r = p.print.map(v => -v); mesh = mapMesh(mesh, q => C.rotPoint(r, q)); } // split face up (print orientation puts it down)
-    items.push({ kind: 'piece', title: p.name, mesh, features: feats, notes: notesHalf, material: matName });
+    } else if (p.print) { const r = p.print.map(v => -v); mesh = mapMesh(raw, q => C.rotPoint(r, q)); } // split face up (print orientation puts it down)
+    items.push({ kind: 'piece', title: p.name, mesh, features: feats, notes: notesHalf, material: matName, half: !res.three, tags: [asm.length] }); asm.push({ mesh: raw, k: 1 });
   }
   const strips = (res.pins || []).filter(c => c.kind === 'strip'), pins = (res.pins || []).filter(c => c.kind === 'pin');
   strips.forEach((c, k) => { const fr = c.frame, fm = c.faces || { vert: c.mesh.vert, tri: c.mesh.tri };
     const mesh = mapMesh(fm, q => fr.axis === 'y' ? [q[1] - (fr.c0[1] - fr.Ls / 2), (fr.c0[0] + fr.W / 2) - q[0], q[2] - fr.z0] : [q[0] - (fr.c0[0] - fr.Ls / 2), q[1] - (fr.c0[1] - fr.W / 2), q[2] - fr.z0]);
-    items.push({ kind: 'piece', title: c.name, holesTitle: 'Holes (0,0 at the lower left corner)', mesh, features: c.features || [], notes: [`From ${fr.T} mm steel or aluminium flat, corners R3; or print it.`, 'Countersinks on the outer face; it sits flush in its pocket on the back of the half.'], material: 'Steel S235 / aluminium flat' }); });
-  const groups = new Map(); for (const pn of pins) { const m = pn.meta, k = `${m.stock}|${m.L.toFixed(2)}|${m.kind}|${(m.dTip || 0).toFixed(2)}`; const g = groups.get(k); if (g) g.qty++; else groups.set(k, { ...pn, qty: 1, title: `${m.kind === 'screw' ? 'Screw-hole pin' : 'Ejector pin'} Ø${m.D}` }); }
-  for (const g of groups.values()) items.push({ kind: 'pin', pin: g, material: 'E1710 headed ejector pin, hardened' });
-  (res.cores || []).forEach(c => items.push({ kind: 'piece', title: `Insert ${coreLabel(c.name)}`, mesh: c.mesh, features: [], notes: ['Loose insert: put it in before every shot, pull it out after.', 'Shank fills the bore; the square head keys into its pocket across both halves.'], material: alu ? 'Aluminium or tool steel' : 'SLA high-temperature resin' }));
-  const N = items.length + 1, no = k => `${base}-${String(k).padStart(2, '0')}`, pages = [];
-  // assembly + parts list
-  const bom = items.map((it, k) => [it.kind === 'pin' ? it.pin.qty : 1, it.kind === 'pin' ? `${it.pin.title}, ${it.pin.meta.stock} cut to ${it.pin.meta.L.toFixed(2)}` : it.title, no(k + 1)]);
+    items.push({ kind: 'piece', title: c.name, holesTitle: 'Holes (0,0 at the lower left corner)', mesh, features: c.features || [], notes: [`From ${fr.T} mm flat, corners R3; or print it.`, 'Countersinks on the outer face; it sits flush in its pocket on the back of the half.'], material: di.matStrip, tags: [asm.length] }); asm.push({ mesh: fm, k: 2.6 }); });
+  const groups = new Map(); for (const pn of pins) { const m = pn.meta, k = `${m.stock}|${m.L.toFixed(2)}|${m.kind}|${(m.dTip || 0).toFixed(2)}`; let g = groups.get(k); if (g) g.qty++; else groups.set(k, g = { ...pn, qty: 1, tags: [], title: `${m.kind === 'screw' ? 'Screw-hole pin' : 'Ejector pin'} Ø${m.D}` }); g.tags.push(asm.length); asm.push({ mesh: pn.faces || pn.mesh, k: 1.8 }); }
+  for (const g of groups.values()) items.push({ kind: 'pin', pin: g, material: 'E1710 headed ejector pin, hardened', tags: g.tags });
+  (res.cores || []).forEach(c => { items.push({ kind: 'piece', title: `Insert ${coreLabel(c.name)}`, mesh: c.mesh, features: [], notes: ['Loose insert: put it in before every shot, pull it out after.', 'Shank fills the bore; the square head keys into its pocket across both halves.'], material: di.matInsert, tags: [asm.length] }); asm.push({ mesh: c.mesh, k: 0 }); });
+  // exploded 3D: halves apart along the opening (or outward for the 3-part mould), pins and strips further out
+  let z0 = Infinity, z1 = -Infinity, c0 = [0, 0, 0], nV = 0; for (const a of asm.slice(0, res.pieces.length)) { const v = a.mesh.vert; for (let k = 0; k < v.length; k += 3) { z0 = Math.min(z0, v[k + 2]); z1 = Math.max(z1, v[k + 2]); c0[0] += v[k]; c0[1] += v[k + 1]; c0[2] += v[k + 2]; nV++; } }
+  c0 = c0.map(v => v / nV); const E = 0.45 * (z1 - z0) + 8;
+  for (const a of asm) { const v = a.mesh.vert; let cx = 0, cy = 0, cz = 0; for (let k = 0; k < v.length; k += 3) { cx += v[k]; cy += v[k + 1]; cz += v[k + 2]; } const n = v.length / 3; cx /= n; cy /= n; cz /= n;
+    if (res.three) { const dx = cx - c0[0], dy = cy - c0[1], L = Math.hypot(dx, dy) || 1; a.off = [dx / L * E * a.k, dy / L * E * a.k, 0]; }
+    else a.off = [0, 0, Math.sign(cz - c0[2] || 1) * E * a.k]; }
+  const asmData = D.isoAssembly(asm);
+  // sheets: assembly, then each item; mould halves get a detail sheet after their main sheet
+  const plan = []; items.forEach(it => { plan.push({ it }); if (it.half && (it.features || []).length) plan.push({ it, detail: true }); });
+  const no = k => `${base}-${String(k).padStart(2, '0')}`, pages = [], numOf = new Map();
+  plan.forEach((pl, k) => { if (!numOf.has(pl.it)) numOf.set(pl.it, k + 1); });
+  const bom = items.map(it => [it.kind === 'pin' ? it.pin.qty : 1, it.kind === 'pin' ? `${it.pin.title}, ${it.pin.meta.stock} cut to ${it.pin.meta.L.toFixed(2)}` : it.title, no(numOf.get(it))]);
   if (i.slots && i.slotBolt) bom.push([i.slots, `M5 × ${i.slotBolt.L} socket head cap screw ISO 4762 + M5 nut ISO 4032`, 'clamp slots']);
   if (i.bolts && i.boltThrough) bom.push([i.bolts, `M5 × ${i.boltThrough.L} bolt, nut, 2 washers`, 'corner holes']);
   if (alu && i.pins) bom.push([i.pins, `Ø6 m6 dowel pin, ${Math.floor(2 * (i.dowel?.depth || 8) - 1)} mm or shorter`, 'alignment']);
   const taps = (i.pinTable || []).filter(r => r.kind === 'tap').length; if (taps) bom.push([taps, 'M5 × 12 countersunk screw ISO 10642', 'strips']);
   const asmNotes = [`${C.MACHINES[S.mach].name} · ${S.plastic} · shrinkage ${shrinkNow().toFixed(2)}% built in${i.cavities ? ` · ${i.cavities} cavities` : ''}.`, 'Sizes in the part drawings are for the mould (shrinkage included).'];
-  pages.push(D.assemblySheet(res.pieces.map(p => ({ mesh: C.meshFaces(p.man) })), bom, { title: `${no(0)} Assembly`, part: S.name, material: matName, sheet: `1 / ${N}`, date: today, notes: asmNotes }));
-  items.forEach((it, k) => { const opts = { title: `${no(k + 1)} ${it.kind === 'pin' ? it.pin.title : it.title}`, part: S.name, material: it.material, sheet: `${k + 2} / ${N}`, date: today };
-    pages.push(it.kind === 'pin' ? D.pinSheet(it.pin, opts) : D.pieceSheet(it, opts)); });
-  return pages;
+  const common = { part: di.name, company: di.company, drawnBy: di.drawnBy, checkedBy: di.checkedBy, tolerance: di.tolerance, date: today }, rev = di.rev ? ` rev ${di.rev}` : '';
+  pages.push(D.assemblySheet(res.pieces.map(p => ({ mesh: C.meshFaces(p.man) })), bom, { ...common, title: `${no(0)}${rev} Assembly`, material: matName, sheet: '@@SHEET@@', notes: asmNotes, asm: { data: asmData, balloons: items.map((it, k) => ({ tag: it.tags[0], n: k + 1 })) } }));
+  plan.forEach((pl, k) => { const it = pl.it, nm = it.kind === 'pin' ? it.pin.title : it.title, dno = no(numOf.get(it)) + (pl.detail ? '.1' : '');
+    const opts = { ...common, title: `${dno}${rev} ${nm}${pl.detail ? ' details' : ''}`, material: it.material, sheet: '@@SHEET@@', asm: { data: asmData, hi: it.tags }, alu, slotBolt: i.slotBolt?.L };
+    if (it.kind === 'pin') pages.push(D.pinSheet(it.pin, opts));
+    else if (pl.detail) pages.push(...D.detailSheets(it, opts));
+    else { if (it.half && (it.features || []).length) it.detailRef = no(numOf.get(it)) + '.1'; pages.push(D.pieceSheet(it, opts)); } });
+  return pages.map((p, k) => p.replace('@@SHEET@@', `${k + 1} / ${pages.length}`));
 }
 $('drawBtn').onclick = () => {
   if (!res) return; $('busy').hidden = false; $('busy').textContent = 'Drawing the views…';
@@ -789,7 +826,7 @@ $('drawBtn').onclick = () => {
       const pages = drawingSet();
       const html = `<!doctype html><html><head><meta charset="utf-8"><title>Drawings ${S.name}</title><style>@page{size:A3 landscape;margin:0}body{margin:0;background:#8a8f98}.pg{width:420mm;height:297mm;margin:12px auto;background:#fff;box-shadow:0 2px 10px rgba(0,0,0,.25);page-break-after:always;break-after:page}.pg svg{display:block;width:420mm;height:297mm}@media print{body{background:#fff}.pg{margin:0;box-shadow:none}}</style></head><body>${pages.map(s => `<div class="pg">${s}</div>`).join('')}</body></html>`;
       docLast = { html, name: (S.name || 'part').replace(/[^\w\- ]/g, '') + '_drawings.html' };
-      $('sheetFrame').srcdoc = html; $('sheetOv').hidden = false; $('sheetNote').textContent = `${pages.length} sheets, A3`;
+      $('sheetFrame').srcdoc = html; $('sheetOv').hidden = false; $('sheetNote').textContent = `${pages.length} sheets, A3 · fill in the names below and press Update`; fillDrawForm(); $('drawForm').hidden = false;
     } catch (e) { console.error(e); $('sheetNote').textContent = 'Could not make the drawings: ' + e.message; }
     $('busy').hidden = true;
   }, 30);
