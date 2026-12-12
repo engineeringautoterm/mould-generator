@@ -783,8 +783,9 @@ function drawingSet() {
     if (!res.three) {
       if (p.key === 'A') { mesh = mapMesh(raw, q => [q[0], -q[1], -q[2]]); feats = (i.features || []).filter(f => f.piece === 'A').map(f => ({ ...f, y: -f.y, dir: f.dir ? [f.dir[0], -f.dir[1]] : f.dir })); }
       else feats = (i.features || []).filter(f => f.piece === 'B');
-    } else if (p.print) { const r = p.print.map(v => -v); mesh = mapMesh(raw, q => C.rotPoint(r, q)); } // split face up (print orientation puts it down)
-    items.push({ kind: 'piece', title: p.name, mesh, features: feats, notes: notesHalf, material: matName, half: !res.three, tags: [asm.length] }); asm.push({ mesh: raw, k: 1 });
+    } else if (p.print) { const r = p.print.map(v => -v); mesh = mapMesh(raw, q => C.rotPoint(r, q)); // split face up (print orientation puts it down)
+      feats = (i.features || []).filter(f => f.piece === p.key).map(f => { const q = C.rotPoint(r, [f.x, f.y, f.z ?? 0]), d = f.dir ? C.rotPoint(r, [f.dir[0], f.dir[1], 0]) : null; return { ...f, x: q[0], y: q[1], dir: d ? [Math.round(d[0]), Math.round(d[1])] : f.dir }; }); }
+    items.push({ kind: 'piece', title: p.name, mesh, features: feats, notes: notesHalf, material: matName, half: true, tags: [asm.length] }); asm.push({ mesh: raw, k: 1 });
   }
   const strips = (res.pins || []).filter(c => c.kind === 'strip'), pins = (res.pins || []).filter(c => c.kind === 'pin');
   strips.forEach((c, k) => { const fr = c.frame, fm = c.faces || { vert: c.mesh.vert, tri: c.mesh.tri };

@@ -85,7 +85,7 @@ export function fixedPins(M, part) {
 }
 export function pinMask(mesh, fp) { return C.coreMask(mesh, [...fp.down, ...fp.side]); }
 export function buildMould3(M, part, mesh, o) {
-  const { Manifold } = M, b = part.boundingBox(), keep = [], K = m => { keep.push(m); return m; }, info = { warnings: [] };
+  const { Manifold } = M, b = part.boundingBox(), keep = [], K = m => { keep.push(m); return m; }, info = { warnings: [], features: [] }, F = info.features;
   const mat = C.MOULD_MATS[o.mat], xs = o.xs, zb = b.min[2], cores = (o.cores || []).filter(c => c.on !== false);
   const cyl = (h, r1, r2) => K(Manifold.cylinder(h, r1, r2 ?? r1, 40));
   // block
@@ -105,6 +105,8 @@ export function buildMould3(M, part, mesh, o) {
   if (o.seat === 'cone' && o.seatD > o.sprueD) { const h = (o.seatD - o.sprueD) / 2 / Math.tan(o.seatAngle / 2 * D2R); ch.push(K(cyl(h + 0.01, o.sprueD / 2, o.seatD / 2).translate([xs, sy, Z1 - h + 0.01]))); }
   const chan = K(Manifold.union(ch));
   info.sprueTop = [xs, sy, Z1]; info.gateP = [xs, sy]; info.gates = [[xs, sy]];
+  // features for the drawings, in the mould frame (x, y, z); the drawing turns them with each piece
+  for (const pc of ['left', 'right']) F.push({ piece: pc, face: 'parting', type: 'sprue', x: xs, y: sy, z: Z1, d: o.sprueD, len: L, seat: o.seat === 'cone' ? o.seatD : 0, seatAngle: o.seatAngle, note: `sprue half-round Ø${o.sprueD} at the bottom, 3° taper, from the top face down onto the part` });
   // ---- vents on the split face, out to the front and back ----
   const vents = [];
   if (o.vents) {
@@ -158,6 +160,8 @@ export function buildMould3(M, part, mesh, o) {
   }
   // ---- locating: rails on the base along X (sides slide on them), pins across the split ----
   const railW = 6, railH = Math.min(3, o.roof * 0.4), off = Math.max(5, m * 0.45), clr = mat.pinClear;
+  for (const y of [Y0 + off, Y1 - off]) { F.push({ piece: 'base', face: 'parting', type: 'rail', x: (X0 + X1) / 2, y, z: zb, w: railW, h: railH, len: X1 - X0, note: 'rail for the side halves, full length' });
+    for (const pc of ['left', 'right']) F.push({ piece: pc, face: 'bottom', type: 'groove', x: pc === 'left' ? (X0 + xs) / 2 : (xs + X1) / 2, y, z: zb, w: railW + 2 * clr, depth: railH + clr, len: pc === 'left' ? xs - X0 : X1 - xs, note: 'groove for the base rail, full length' }); }
   const rails = [Y0 + off, Y1 - off].map(y => K(Manifold.cube([X1 - X0, railW, railH + 0.01])).translate([X0, y - railW / 2, zb - 0.01]));
   const grooves = [Y0 + off, Y1 - off].map(y => K(Manifold.cube([X1 - X0 + 2, railW + 2 * clr, railH + clr + 0.01])).translate([X0 - 1, y - railW / 2 - clr, zb - 0.01]));
   const pinR = 3, pinL = Math.min(8, (Math.min(xs - X0, X1 - xs)) * 0.6), po = Math.max(6, m * 0.5);
@@ -170,6 +174,8 @@ export function buildMould3(M, part, mesh, o) {
   if (pinSpots.length < 2) info.warnings.push('Not enough room for two pins across the split; increase the side wall.');
   const pinsR = [], holesL = [];
   for (const [y, z] of pinSpots) {
+    if (mat.pins === 'printed') { F.push({ piece: 'right', face: 'parting', type: 'boss', x: xs, y, z, d: 2 * pinR, h: pinL, note: `alignment pin Ø${2 * pinR} × ${pinL.toFixed(1)} (printed)` }, { piece: 'left', face: 'parting', type: 'hole', x: xs, y, z, d: 2 * (pinR + clr), depth: pinL + 0.5, note: 'for alignment pin' }); }
+    else { const dh = Math.min(10, (Math.min(xs - X0, X1 - xs)) - 3); for (const pc of ['left', 'right']) F.push({ piece: pc, face: 'parting', type: 'hole', x: xs, y, z, d: 6, depth: dh, fit: 'H7', note: 'dowel Ø6 m6' }); }
     if (mat.pins === 'printed') { pinsR.push(K(K(cyl(pinL, pinR).rotate([0, -90, 0])).translate([xs + 0.01, y, z]))); holesL.push(K(K(cyl(pinL + 0.5, pinR + clr).rotate([0, -90, 0])).translate([xs + 0.01, y, z]))); }
     else { const dh = Math.min(10, (Math.min(xs - X0, X1 - xs)) - 3); holesL.push(K(K(cyl(dh, pinR).rotate([0, -90, 0])).translate([xs + 0.01, y, z]))); pinsR.push(K(K(cyl(dh, pinR).rotate([0, 90, 0])).translate([xs - 0.01, y, z]))); }
   }
@@ -198,6 +204,9 @@ export function buildMould3(M, part, mesh, o) {
       let s3 = K(C.clampSlot(M, X1 - X0, bolt, inset + 1));
       if (fy < 0) s3 = K(s3.rotate([0, 0, 180]));
       slots.push(K(K(s3.rotate([0, 90, 0])).translate([X0, y, z])));
+      // the nut pocket opens on the outer face of the left half, the bolt head pocket on the right half
+      F.push({ piece: 'right', face: 'back', type: 'slot', x: X1, y, z, dir: [0, fy], d: 2 * C.CLAMP_BOLT.r, cb: C.CLAMP_BOLT.headD + 4 * C.CLAMP_BOLT.clr, cbDepth: bolt.hd, note: 'U-slot open to the side, head pocket' });
+      F.push({ piece: 'left', face: 'back', type: 'slot', x: X0, y, z, dir: [0, fy], d: 2 * C.CLAMP_BOLT.r, nut: C.CLAMP_BOLT.nutAF + C.CLAMP_BOLT.clr, nutDepth: bolt.nd, note: 'U-slot open to the side, nut pocket' });
     }
     if (!slots.length) info.warnings.push('No clear spot for clamping screw slots; increase the side wall.');
     else info.slotBolt = bolt;

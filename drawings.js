@@ -181,6 +181,8 @@ function describe(f) {
     case 'slot': return f.cb ? `U-slot ${f2(f.d)} wide through · ⌴Ø${f1(f.cb)} ↧${f1(f.cbDepth)}` : `U-slot ${f2(f.d)} wide through · nut ${f2(f.nut)} wide ↧${f1(f.nutDepth)}`;
     case 'sprue': return `sprue Ø${f2(f.d)} half-round, 3° taper${f.seat ? ` · ${f.seatAngle}° seat Ø${f1(f.seat)}` : ''}`;
     case 'sprueV': return `sprue Ø${f2(f.d)} (small end), 3° taper${f.seat ? ` · ${f.seatAngle}° seat Ø${f1(f.seat)}` : ''}`;
+    case 'rail': return `rail ${f2(f.w)} wide × ${f2(f.h)} high, ${f1(f.len)} long`;
+    case 'groove': return `groove ${f2(f.w)} wide × ${f2(f.depth)} deep in the bottom face, through`;
     case 'csk': return `Ø${f2(f.d)} through · ⌵ ${f.angle}° to Ø${f1(f.cb)}`;
     default: return f.type;
   }
@@ -195,11 +197,11 @@ function holeTable(rows, x, y, w, title) {
 }
 
 // labels: H1.. on the cavity side, B1.. on the back, in the order the features were recorded
-export function labelFeatures(list) { let h = 0, k = 0; return (list || []).map(f => ({ ...f, label: f.face === 'back' ? 'B' + (++k) : 'H' + (++h) })); }
+export function labelFeatures(list) { let h = 0, k = 0, r = 0; return (list || []).map(f => ({ ...f, label: f.face === 'back' ? 'B' + (++k) : f.face === 'bottom' ? 'R' + (++r) : 'H' + (++h) })); }
 // one sheet for a mould piece (or insert/strip): views, overall sizes, hole labels, hole table, notes, 3D views
 export function pieceSheet(piece, opts) {
   const mesh = piece.mesh, b = bounds(mesh), feats = labelFeatures(piece.features);
-  const front = feats.filter(f => f.face !== 'back'), backF = feats.filter(f => f.face === 'back');
+  const front = feats.filter(f => f.face !== 'back' && f.face !== 'bottom'), backF = feats.filter(f => f.face === 'back');
   const wantBack = backF.length > 0;
   const views = {}; for (const k of ['top', 'front', 'side', ...(wantBack ? ['back'] : [])]) views[k] = { size: VIEWS[k].size(b), segs: viewEdges(mesh, k, b) };
   const area = { x: SHEET.m + 10, y: SHEET.m + 14, w: SHEET.w - 2 * SHEET.m - 136 - 52, h: SHEET.h - 2 * SHEET.m - 30 };
@@ -332,6 +334,16 @@ function holeDetail(l) {
       g += dimU(X, Y, -r, r, 0, 4, `Ø${f2(f.d)}${f.fit ? ' ' + f.fit : ''}`) + dimV(X, Y, -D, 0, half, 5, f1(D)) + lbl(X, Y, -half, 1.2, 'split face');
       return g; } };
 }
+function railDetail(l) {
+  const f = l[0], g = f.type === 'groove', w = f.w, h = g ? f.depth : f.h, half = w / 2 + 9;
+  return { span: 1, want: 4, caption: `${g ? 'Rail groove' : 'Rail'} ${ids(l)}: section`, ext: [-half - 9, -8, half + 10, h + 8],
+    note: g ? `Groove ${f2(w)} wide × ${f2(h)} deep along the bottom face; the base rail slides in it with clearance.` : `Rail ${f2(w)} wide × ${f2(h)} high along the top of the base; the side halves slide on it.`,
+    draw: (X, Y) => {
+      const pts = g ? [[-half, h + 4], [-half, 0], [-w / 2, 0], [-w / 2, h], [w / 2, h], [w / 2, 0], [half, 0], [half, h + 4]] : [[-half, -5], [-half, 0], [-w / 2, 0], [-w / 2, h], [w / 2, h], [w / 2, 0], [half, 0], [half, -5]];
+      let s2 = poly(pts, X, Y, 'cut') + dimU(X, Y, -w / 2, w / 2, g ? 0 : h, g ? -5 : 4, f2(w)) + dimV(X, Y, 0, h, half, 5, f2(h));
+      s2 += lbl(X, Y, -half, g ? -4 : 1.2, g ? 'bottom face of the side half' : 'top of the base');
+      return s2; } };
+}
 let ids = list => { const l = list.map(f => f.label); return l.length > 4 ? `${l[0]}…${l[l.length - 1]} (${l.length})` : l.join(', '); };
 function howTo(f, alu) {
   switch (f.type) {
@@ -342,6 +354,8 @@ function howTo(f, alu) {
     case 'hole': return f.fit ? 'drill Ø5.8, ream Ø6 H7' : alu ? 'drill' : 'printed';
     case 'through': return 'drill Ø5.5 through';
     case 'boss': return 'printed with the half';
+    case 'rail': return alu ? 'leave standing when facing the base' : 'printed with the base';
+    case 'groove': return alu ? 'mill along the bottom face' : 'printed';
     case 'sprue': case 'sprueV': return alu ? 'CNC with the cavity, polish' : 'printed, polish';
     default: return '';
   }
@@ -357,6 +371,7 @@ export function detailSheets(piece, opts) {
   for (const l of by(f => f.type === 'pinhole' ? `${f.d}|${f.cb}|${f.cbDepth.toFixed(1)}` : null)) boxes.push(pinDetail(l, H, pockets.find(p => inPk(p, l[0]))));
   for (const f of feats.filter(f => f.type === 'sprue' || f.type === 'sprueV')) boxes.push(sprueDetail(f));
   for (const l of by(f => f.type === 'hole' ? `${f.d}|${f.depth}|${f.fit || ''}` : null)) boxes.push(holeDetail(l));
+  for (const l of by(f => f.type === 'rail' || f.type === 'groove' ? `${f.type}|${f.w}` : null)) boxes.push(railDetail(l));
   for (const l of by(f => f.type === 'pocket' ? `${f.x}|${f.y}` : null)) boxes.push(pocketDetail(l, feats.filter(q => (q.type === 'tap' || q.type === 'pinhole') && inPk(l[0], q))));
   const gx = SHEET.m + 6, gy = SHEET.m + 14, gw = SHEET.w - 2 * SHEET.m - SHEET.tb[0] - 16, gBot = SHEET.h - SHEET.m - 6, hw = (gw - 4) / 2;
   // right column of the first sheet: feature summary, leftover hole rows and notes; detail boxes may use the room under it
