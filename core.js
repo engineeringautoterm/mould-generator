@@ -2,7 +2,7 @@
 // Mould frame: draw (opening) axis = +Z, parting plane z = zp. Half A is above (z>=zp), half B below.
 
 export const MACHINES = {
-  hp38: { name: 'HoliPress 38', shot: 38, nozzle: 3, seat: 'flat', seatD: 0, seatAngle: 90, mode: 'vice',
+  hp38: { name: 'HoliPress 38', shot: 38, nozzle: 3, seat: 'cone', seatD: 13, seatAngle: 90, mode: 'vice',
     fit: d => { const out = []; if (d.h > 190) out.push(`Mould is ${f(d.h)} mm tall under the nozzle; max 190 mm`); if (d.h < 10) out.push('Mould under 10 mm'); return out; },
     note: 'Height under nozzle 0–190 mm, mould 10–200 mm. Clamp width: check your vice.' },
   mini: { name: 'Injection Mini V2', shot: 80, nozzle: 4, seat: 'cone', seatD: 12, seatAngle: 90, mode: 'vice',
@@ -513,7 +513,7 @@ export function buildMould(M, part, mesh, o) {
   if (o.seat === 'cone' && o.seatD > o.sprueD) {
     const [sx, sy, sz] = info.sprueTop, h = (o.seatD - o.sprueD) / 2 / Math.tan(o.seatAngle / 2 * D2R);
     let c = cyl(h + 0.01, o.sprueD / 2, o.seatD / 2);
-    if (o.mode === 'vice' && !info.direct) { const ux = gateDir[0], uy = gateDir[1]; c = K(c.rotate([0, 90, 0])).rotate([0, 0, Math.atan2(uy, ux) / D2R]); c = K(c).translate([sx - ux * (h + 0.1), sy - uy * (h + 0.1), sz]); }
+    if (o.mode === 'vice' && !info.direct) { const sd = info.sprueDir || gateDir, ux = sd[0], uy = sd[1]; c = K(c.rotate([0, 90, 0])).rotate([0, 0, Math.atan2(uy, ux) / D2R]); c = K(c).translate([sx - ux * (h + 0.1), sy - uy * (h + 0.1), sz]); }
     else c = K(c).translate([sx, sy, sz - h + 0.01]);
     ch.push(K(c));
   }
