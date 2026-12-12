@@ -104,6 +104,7 @@ summary{cursor:pointer;color:var(--acc);font-size:14px;padding:4px 0}
       <div class="seg" id="mach" style="margin-bottom:8px"><button data-v="hp38">HoliPress 38</button><button data-v="mini">Injection Mini V2</button></div>
       <div class="seg" id="mat" style="margin-bottom:8px"><button data-v="sla">SLA print</button><button data-v="alu">Aluminium</button></div>
       <div class="seg" id="mode" style="margin-bottom:8px"><button data-v="vice" title="Mould stands with the split line vertical; nozzle sits on the split line">Sprue on split line</button><button data-v="stacked" title="Halves stacked; sprue drops through the top half">Sprue through top</button><button data-v="three" title="Base plate plus two side halves that open left and right; sprue on top between them">3-part</button></div>
+      <div class="seg" id="cav" style="margin-bottom:8px"><button data-v="1">1 cavity</button><button data-v="2">2 cavities</button><button data-v="4">4 cavities</button></div>
       <label class="f"><span>Plastic</span><select id="plastic"></select></label>
     </section>
 
@@ -226,7 +227,7 @@ import * as CAM from './cam.js';
 const $ = id => document.getElementById(id);
 const DENS = { PP: .9, HDPE: .95, LDPE: .92, ABS: 1.05, PS: 1.05, PA6: 1.13, POM: 1.41, TPU: 1.2, PLA: 1.24, PETG: 1.27 };
 const S = { mach: 'mini', mat: 'sla', mode: null, plastic: 'PP', units: 1, orient: 0, draft: 'none', draftDeg: 1.5, show: 'mould',
-  over: {}, adv: {}, vents: true, slots: true, bolts: null, pry: true, picking: false, name: 'sample', coreOff: {}, ventAt: [], gateN: '1', pins: { on: null, ejectAuto: true, ejectAt: [] } };
+  over: {}, adv: {}, vents: true, slots: true, bolts: null, pry: true, picking: false, name: 'sample', coreOff: {}, ventAt: [], gateN: '1', pins: { on: null, ejectAuto: true, ejectAt: [] }, cav: '1' };
 let M, base = null, res = null, part = null, partMesh = null, autoF = null, zpAuto = 0;
 
 // ---------- three ----------
@@ -258,7 +259,7 @@ function seg(id, key, cb) {
   el.addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; S[key] = b.dataset.v; set(); cb && cb(); });
   return set;
 }
-const segs = [seg('mach', 'mach', () => { S.over = {}; S.adv = {}; schedule(2); }), seg('mat', 'mat', () => { S.adv = {}; schedule(2); }), seg('mode', 'mode', () => { S.over = {}; S.ventAt = []; delete S.adv.zp; schedule(0); }),
+const segs = [seg('mach', 'mach', () => { S.over = {}; S.adv = {}; schedule(2); }), seg('mat', 'mat', () => { S.adv = {}; schedule(2); }), seg('mode', 'mode', () => { S.over = {}; S.ventAt = []; delete S.adv.zp; schedule(0); }), seg('cav', 'cav', () => { S.ventAt = []; S.ventLast = null; draw.fitted = false; schedule(3); }),
   seg('draftMode', 'draft', () => { $('draftCustom').hidden = S.draft !== 'custom'; schedule(1); }), seg('show', 'show', () => draw()),
   seg('gateType', 'gate', () => { S.over.gateType = S.gate; schedule(3); }),
   seg('gateN', 'gateN', () => { S.over.gates = +S.gateN; S.ventAt = []; schedule(3); })];
@@ -393,7 +394,7 @@ function rebuild() {
       res.pieces.forEach(p => p.exp = () => T.stlPiece(M, p));
       res.fixed = fpF;
     } else {
-    res = C.buildMould(M, part, partMesh, { ...eff, zp, mode, mat: S.mat, wall: adv.wall, roof: adv.roof, vents: S.vents, ventD: adv.ventD, bolts, pry: S.pry, pinClear: mat.pinClear, seat: adv.seatD > 0 ? 'cone' : 'flat', seatD: adv.seatD, seatAngle: adv.seatAngle, cores: coresF, coreHead: adv.coreHead, coreGrip: adv.coreGrip, coreClr: adv.coreClr, ventAt: S.ventAt, ventHoleD: adv.ventHoleD, slots: S.slots , ventLast: S.ventLast, ventLastGates: S.ventLastGates, backPins });
+    res = C.buildMould(M, part, partMesh, { ...eff, zp, mode, mat: S.mat, wall: adv.wall, roof: adv.roof, vents: S.vents, ventD: adv.ventD, bolts, pry: S.pry, pinClear: mat.pinClear, seat: adv.seatD > 0 ? 'cone' : 'flat', seatD: adv.seatD, seatAngle: adv.seatAngle, cores: coresF, coreHead: adv.coreHead, coreGrip: adv.coreGrip, coreClr: adv.coreClr, ventAt: S.ventAt, ventHoleD: adv.ventHoleD, slots: S.slots , ventLast: S.ventLast, ventLastGates: S.ventLastGates, backPins, cavities: +S.cav });
     const rA = res.A, rB = res.B;
     res.pieces = [{ key: 'A', name: mode === 'vice' ? 'Half A' : 'Half A (nozzle side)', man: rA, out: [0, 0, 1], exp: () => C.stlBinary(C.meshOf(rA), true) }, { key: 'B', name: 'Half B', man: rB, out: [0, 0, -1], exp: () => C.stlBinary(C.meshOf(rB), false) }];
     }
@@ -402,6 +403,7 @@ function rebuild() {
     res.post = post; res.tot = tot; res.zp = zp; res.eff = eff; res.mode = mode; res.coresF = coresF;
     if (S.over.gateAt && res.info.gateDir) eff.angle = Math.round((Math.atan2(res.info.gateDir[1], res.info.gateDir[0]) / Math.PI * 180 + 360) % 360);
     $('bolts').checked = bolts;
+    $('cav').hidden = three; if (three && S.cav !== '1') S.cav = '1';
     res.spots = spots; res.pinsOn = pinsOn; if (!res.pins) res.pins = [];
     renderCores(); renderPins(); renderFeedFields(eff); renderAdv(adv); report(pre, post, tot, deg, draftFail, eff, mode, mach, mat);
     $('busy').hidden = true; $('fpct').dataset.v = ''; fillReport(); if (S.tab === 'cnc') cncPieces(); else draw(lvl <= 0);
@@ -429,7 +431,7 @@ function report(pre, post, tot, deg, draftFail, eff, mode, mach, mat) {
   $('shotBar').style.width = Math.min(100, frac * 100) + '%'; $('shotBar').style.background = frac > 1 ? css('--bad') : frac > 0.85 ? css('--warn') : '';
   $('shotMeta').textContent = `Part ${(i.partVol / 1000).toFixed(1)} + feed ${(i.feedVol / 1000).toFixed(1)} cm³ · about ${g.toFixed(0)} g ${S.plastic} · ${Math.round(frac * 100)}% of ${mach.shot} cm³`;
   const p = i.press; $('block').textContent = `${Math.round(p.w)} × ${Math.round(p.d)} × ${Math.round(p.h)}`;
-  $('blockMeta').textContent = `mm, W × D × H as it sits under the nozzle · ${mode === 'three' ? '3-part: base + 2 side halves' : mode === 'vice' ? 'sprue on split line' : 'sprue through top'} · ${i.pins} ${mat.pins === 'dowel' ? 'Ø6 dowel holes' : 'printed pins'}${i.bolts ? ` · ${i.bolts} bolt holes` : ''}${i.cores ? ` · ${i.cores} inserts` : ''}${i.slots ? ` · ${i.slots} clamp slots (M5×${i.slotBolt.L} + nut)` : ''}`;
+  $('blockMeta').textContent = `mm, W × D × H as it sits under the nozzle · ${mode === 'three' ? '3-part: base + 2 side halves' : mode === 'vice' ? 'sprue on split line' : 'sprue through top'}${i.cavities ? ` · ${i.cavities} cavities, balanced runner` : ''} · ${i.pins} ${mat.pins === 'dowel' ? 'Ø6 dowel holes' : 'printed pins'}${i.bolts ? ` · ${i.bolts} bolt holes` : ''}${i.cores ? ` · ${i.cores} inserts` : ''}${i.slots ? ` · ${i.slots} clamp slots (M5×${i.slotBolt.L} + nut)` : ''}`;
   const issues = mach.fit(p); if (frac > 1) issues.unshift(`Shot is over the ${mach.shot} cm³ the press can inject`);
   $('fit').textContent = issues.length ? 'No' : 'Yes'; $('fit').style.color = issues.length ? css('--bad') : css('--ok');
   $('fitMeta').textContent = issues.length ? issues.join('. ') : `${mach.name}: ${mach.note.split('.')[0]}.`;
@@ -453,7 +455,7 @@ function draw(refit) {
   const show = S.show, cut = show === 'cut', isAlu = S.mat === 'alu';
   const eff = res.eff, gp = res.info.gateP;
   grp.quaternion.identity();
-  if (res.mode === 'vice' && gp && !res.three) grp.quaternion.setFromUnitVectors(new THREE.Vector3(res.info.gateDir[0], res.info.gateDir[1], 0), new THREE.Vector3(0, 0, 1));
+  if (res.mode === 'vice' && gp && !res.three) { const sd = res.info.sprueDir || res.info.gateDir; grp.quaternion.setFromUnitVectors(new THREE.Vector3(sd[0], sd[1], 0), new THREE.Vector3(0, 0, 1)); }
   grp.updateMatrixWorld(true);
   if (res.three) { clip.normal.set(0, 1, 0); clip.constant = -(eff.directY ?? 0); }
   else if (eff.gateType === 'direct' || !gp) { clip.normal.set(1, 0, 0); clip.constant = -(eff.directX ?? 0); }
@@ -468,6 +470,7 @@ function draw(refit) {
   res.post.cls.forEach((c, i) => { for (let k = 0; k < 3; k++) cols.set(show === 'check' ? CLS[c] : [0.12, 0.45, 0.85], i * 9 + k * 3); });
   objs.part = new THREE.Mesh(geo(partMesh, cols), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, side: THREE.DoubleSide, clippingPlanes: planes }));
   grp.add(objs.part);
+  for (const cp of (res.info.copies || []).slice(1)) { const m = new THREE.Mesh(objs.part.geometry, objs.part.material); m.rotation.z = cp.rot * Math.PI / 180; m.position.set(cp.t[0], cp.t[1], 0); grp.add(m); (objs.partCopies = objs.partCopies || []).push(m); }
   objs.cores = [];
   if (show !== 'check') res.cores.forEach(c => { const m = new THREE.Mesh(geo(c.mesh), new THREE.MeshStandardMaterial({ color: 0x7b4dff, roughness: 0.45, clippingPlanes: planes })); m.userData.d = c.d; objs.cores.push(m); grp.add(m); });
   objs.pinsM = [];
@@ -510,7 +513,8 @@ function runFill() {
   setTimeout(() => {
     try {
       const chan = r.chanMesh ? new M.Manifold(new M.Mesh({ numProp: 3, vertProperties: r.chanMesh.vert, triVerts: r.chanMesh.tri })) : null;
-      r.fill = F.simulate(M, part, chan, { gate: r.info.sprueTop, zp: r.zp, plastic: S.plastic, machine: S.mach, onSplit: r.three ? q => Math.abs(q[0] - r.info.xs) < 1 || Math.abs(q[2] - r.info.zb) < 1 : null, nearInsert: p => C.inCores(r.coresF || [], p, 3) || (r.info.ventHoles || []).some(v => Math.hypot(v.p[0] - p[0], v.p[1] - p[1], v.p[2] - p[2]) < 2.5) });
+      if (r.partAllMesh && !r.partAll) r.partAll = new M.Manifold(new M.Mesh({ numProp: 3, vertProperties: r.partAllMesh.vert, triVerts: r.partAllMesh.tri }));
+      r.fill = F.simulate(M, r.partAll || part, chan, { gate: r.info.sprueTop, zp: r.zp, plastic: S.plastic, machine: S.mach, onSplit: r.three ? q => Math.abs(q[0] - r.info.xs) < 1 || Math.abs(q[2] - r.info.zb) < 1 : null, nearInsert: p => C.inCores(r.info.coresUsed || r.coresF || [], p, 3) || (r.info.ventHoles || []).some(v => Math.hypot(v.p[0] - p[0], v.p[1] - p[1], v.p[2] - p[2]) < 2.5) });
       if (chan) chan.delete();
     } catch (e) { console.error(e); r.fill = { error: e.message }; }
     r.fillBusy = false; $('busy').hidden = true;
@@ -553,7 +557,7 @@ $('fillMsg').addEventListener('click', e => {
 function drawFill() {
   if (!res.fill) { runFill(); $('key').innerHTML = ''; return; }
   const f = res.fill; if (f.error) return;
-  objs.part = new THREE.Mesh(fillGeo(partMesh, f), fillMat); grp.add(objs.part);
+  objs.part = new THREE.Mesh(fillGeo(res.partAllMesh || partMesh, f), fillMat); grp.add(objs.part);
   if (res.chanMesh) { objs.chan = new THREE.Mesh(fillGeo(res.chanMesh, f), fillMat); grp.add(objs.chan); }
   const dot = (p, c, r) => { const m = new THREE.Mesh(new THREE.SphereGeometry(r, 16, 12), new THREE.MeshBasicMaterial({ color: c, depthTest: false })); m.position.set(...p); m.renderOrder = 5; grp.add(m); };
   f.traps.forEach(t => dot(t.p, t.vented ? 0xf2a33a : 0xe0202a, Math.max(1, f.h * 2.2)));

@@ -309,7 +309,8 @@ export function autoFeed(part, mesh, zp, mode, machine, mat, cores = []) {
 
 // ---------- build mould ----------
 export function buildMould(M, part, mesh, o) {
-  const { Manifold } = M, b = part.boundingBox(), zp = o.zp, mat = MOULD_MATS[o.mat], keep = [];
+  const { Manifold } = M, zp = o.zp, mat = MOULD_MATS[o.mat], keep = [];
+  let b = part.boundingBox();
   const K = m => { keep.push(m); return m; };
   const cyl = (h, r1, r2) => K(Manifold.cylinder(h, r1, r2 ?? r1, 40));
   // segment cylinder from p to q (3D), radii r1 at p, r2 at q
@@ -318,12 +319,12 @@ export function buildMould(M, part, mesh, o) {
     const pitch = Math.acos(Math.max(-1, Math.min(1, dz / L))) / D2R, yaw = Math.atan2(dy, dx) / D2R;
     return K(cyl(L, r1, r2).rotate([0, pitch, 0]).rotate([0, 0, yaw]).translate(p));
   };
-  const polys = sectionPolys(part, zp);
+  let polys = sectionPolys(part, zp);
   const ch = [], vents = [], info = { warnings: [] };
   const sprueR0 = o.sprueD / 2, taper = Math.tan(1.5 * D2R), rr = o.runnerD / 2;
   const partAbove = zp <= b.min[2] + 0.05, partBelow = zp >= b.max[2] - 0.05;
   const gz0 = partAbove ? zp : partBelow ? zp - o.gateT : zp - o.gateT / 2;
-  const cores = (o.cores || []).filter(c => c.on !== false);
+  let cores = (o.cores || []).filter(c => c.on !== false);
   let ext = [b.min[0], b.min[1], b.max[0], b.max[1]]; const grow = (x, y, r) => { ext = [Math.min(ext[0], x - r), Math.min(ext[1], y - r), Math.max(ext[2], x + r), Math.max(ext[3], y + r)]; };
   let gateDir = [0, -1], gateP = null;
   if (o.gateType === 'direct' && o.mode === 'stacked') {
@@ -360,9 +361,39 @@ export function buildMould(M, part, mesh, o) {
       else info.warnings.push('No room for a second gate on that side; using one gate.');
     }
     const land = 1.5, wall = Math.max(...gates.map(g => g[0] * gateDir[0] + g[1] * gateDir[1]));
+    let nCav = [2, 4].includes(+o.cavities) ? +o.cavities : 1;
+    if (nCav > 1 && cores.length) {
+      // an insert has to come out through the block side: not toward the sprue, and with four cavities not sideways either
+      const u = gateDir, bad = cores.filter(c => Math.abs(c.d[2]) < 0.5 && (c.d[0] * u[0] + c.d[1] * u[1] > 0.5 || (nCav === 4 && Math.abs(c.d[0] * u[1] - c.d[1] * u[0]) > 0.5)));
+      if (bad.length) { info.warnings.push(`Insert ${bad[0].name} would have to come out through ${bad[0].d[0] * u[0] + bad[0].d[1] * u[1] > 0.5 ? 'the sprue' : 'another cavity'}; making one cavity. ${nCav === 4 ? 'Try 2 cavities, or' : 'Try'} moving the gate to another side.`); nCav = 1; }
+    }
+    if (nCav > 1) {
+      // copies turned 180° so the gates face each other across the sprue; four = two such pairs either side of a main runner
+      const u = gateDir, v = [-u[1], u[0]], d0 = land + o.runnerLen, S0 = [gateP[0] + u[0] * d0, gateP[1] + u[1] * d0];
+      let hv = 0; for (const p of polys) for (const q of p) hv = Math.max(hv, Math.abs((q[0] - S0[0]) * v[0] + (q[1] - S0[1]) * v[1]));
+      const gapC = Math.max(8, 2 * sprueR0 + 8, 2 * rr + 6), dv = nCav === 4 ? hv + gapC / 2 : 0;
+      const copies = [];
+      for (const s2 of nCav === 4 ? [1, -1] : [0]) { const t = [v[0] * dv * s2, v[1] * dv * s2];
+        copies.push({ rot: 0, t, gate: [gateP[0] + t[0], gateP[1] + t[1]], dir: u, P: [S0[0] + t[0], S0[1] + t[1]] });
+        copies.push({ rot: 180, t: [2 * S0[0] + t[0], 2 * S0[1] + t[1]], gate: [2 * S0[0] - gateP[0] + t[0], 2 * S0[1] - gateP[1] + t[1]], dir: [-u[0], -u[1]], P: [S0[0] + t[0], S0[1] + t[1]] }); }
+      const all = K(Manifold.union(copies.map(c => K(K(part.rotate([0, 0, c.rot])).translate([c.t[0], c.t[1], 0])))));
+      info.copies = copies.map(c => ({ rot: c.rot, t: c.t })); info.cavities = nCav;
+      info.tree = { S: S0, junctions: nCav === 4 ? [copies[0].P, copies[2].P] : [], legs: copies.map(c => ({ from: c.P, to: [c.gate[0] + c.dir[0] * land, c.gate[1] + c.dir[1] * land], gate: c.gate, dir: c.dir })) };
+      info.sprueDir = o.mode === 'vice' ? (nCav === 4 ? u : v) : null;
+      part = all; mesh = meshOf(all); polys = sectionPolys(all, zp); b = all.boundingBox();
+      // each cavity gets its own copy of every insert, moved and turned with it
+      if (cores.length) cores = copies.flatMap(cp => cores.map(c => moveCore(c, cp.rot, cp.t)));
+      ext = [b.min[0], b.min[1], b.max[0], b.max[1]];
+      gates = copies.map(c => c.gate); info.gateDirs = copies.map(c => c.dir);
+      info.sprue = { x: S0[0], y: S0[1] }; info.gates = gates; if (o.mode === 'stacked') grow(S0[0], S0[1], sprueR0 + 3);
+      // pins from the back follow every copy
+      if (o.backPins) { const tf = (c, q) => c.rot ? { ...q, x: c.t[0] - q.x, y: c.t[1] - q.y } : { ...q, x: q.x + c.t[0], y: q.y + c.t[1] };
+        o = { ...o, backPins: { ...o.backPins, screw: copies.flatMap(c => (o.backPins.screw || []).map(q => tf(c, q))), eject: copies.flatMap(c => (o.backPins.eject || []).map(q => tf(c, q))) } }; }
+    } else {
     const sx = gates.length > 1 ? gateDir[0] * (wall + land + o.runnerLen) : gateP[0] + gateDir[0] * (land + o.runnerLen);
     const sy = gates.length > 1 ? gateDir[1] * (wall + land + o.runnerLen) : gateP[1] + gateDir[1] * (land + o.runnerLen);
     info.sprue = { x: sx, y: sy }; info.gates = gates; if (o.mode === 'stacked') grow(sx, sy, sprueR0 + 3);
+    }
   }
   // core insert heads need room around them
   let zLo = Math.min(b.min[2], zp) - o.roof, zHi = Math.max(b.max[2], zp) + o.roof;
@@ -371,6 +402,7 @@ export function buildMould(M, part, mesh, o) {
     const need = (o.backPins.stripT ?? 5) + 5 + (o.backPins.stroke ?? 3) + 3;
     if ((o.backPins.half || 'A') === 'A') zHi = Math.max(zHi, b.max[2] + need); else zLo = Math.min(zLo, b.min[2] - need);
   }
+  info.coresUsed = cores;
   for (const c of cores) {
     c.hs = Math.max(o.coreHead || 12, c.size * 1.5 + 4); const h = c.hs / 2 + 3, a = c.axisPt;
     if (Math.abs(c.d[2]) > 0.5) grow(a[0], a[1], h);
@@ -386,13 +418,19 @@ export function buildMould(M, part, mesh, o) {
   } else {
     const land = 1.5, ux = gateDir[0], uy = gateDir[1], two = info.gates.length > 1;
     // gate: rectangular land from runner end into the cavity
-    const gl = land + 1.2, gate = K(K(Manifold.cube([gl, o.gateW, o.gateT])).translate([-1.2, -o.gateW / 2, 0]).rotate([0, 0, Math.atan2(uy, ux) / D2R]));
-    for (const g of info.gates) ch.push(K(gate.translate([g[0], g[1], gz0])));
+    const gl = land + 1.2, gate0 = K(K(Manifold.cube([gl, o.gateW, o.gateT])).translate([-1.2, -o.gateW / 2, 0]));
+    info.gates.forEach((g, i) => { const d = info.gateDirs ? info.gateDirs[i] : [ux, uy]; ch.push(K(K(gate0.rotate([0, 0, Math.atan2(d[1], d[0]) / D2R])).translate([g[0], g[1], gz0]))); });
     // with two gates the runner splits at the sprue end: a cross runner, then a short leg to each gate
     const S0 = [info.sprue.x, info.sprue.y];
     let L0 = [gateP[0] + ux * land, gateP[1] + uy * land];
     info.feedSegs = [];
-    if (two) {
+    const ball = q => ch.push(K(Manifold.sphere(rr, 24)).translate([q[0], q[1], zp]));
+    if (info.tree) {
+      // balanced runner: sprue → (main runner → junction) → leg to each gate, all the same length
+      const T0 = info.tree; L0 = S0; ball(S0);
+      for (const J of T0.junctions) { ch.push(seg([S0[0], S0[1], zp], [J[0], J[1], zp], rr, rr)); ball(J); info.feedSegs.push([S0, J]); }
+      for (const lg of T0.legs) { ch.push(seg([lg.from[0], lg.from[1], zp], [lg.to[0], lg.to[1], zp], rr, rr)); info.feedSegs.push([lg.from, lg.to]); }
+    } else if (two) {
       L0 = S0;
       for (const g of info.gates) { const Lg = [g[0] + ux * land, g[1] + uy * land], d = (S0[0] - Lg[0]) * ux + (S0[1] - Lg[1]) * uy, C1 = [Lg[0] + ux * d, Lg[1] + uy * d];
         ch.push(seg([S0[0], S0[1], zp], [C1[0], C1[1], zp], rr, rr)); ch.push(K(Manifold.sphere(rr, 24)).translate([C1[0], C1[1], zp]));
@@ -401,15 +439,16 @@ export function buildMould(M, part, mesh, o) {
     }
     if (o.mode === 'stacked') {
       const sx = info.sprue.x, sy = info.sprue.y;
-      if (!two) ch.push(seg([L0[0], L0[1], zp], [sx, sy, zp], rr, rr));
+      if (!two && !info.tree) ch.push(seg([L0[0], L0[1], zp], [sx, sy, zp], rr, rr));
       ch.push(K(Manifold.sphere(rr, 32)).translate([sx, sy, zp]));
       const well = 3, zA = Z1 + 0.1, L = zA - (zp - well);
       ch.push(cyl(L, sprueR0 + L * taper, sprueR0).translate([sx, sy, zp - well]));
       info.sprueTop = [sx, sy, Z1]; info.feedLen = L + o.runnerLen;
     } else {
       // vice: sprue runs in the parting plane from the block edge to the gate
-      const edge = ux > 0.5 ? X1 : ux < -0.5 ? X0 : null, edgeY = uy > 0.5 ? Y1 : uy < -0.5 ? Y0 : null;
-      const ex = edge !== null ? edge + ux * 0.1 : L0[0], ey = edgeY !== null ? edgeY + uy * 0.1 : L0[1];
+      const sdx = info.sprueDir ? info.sprueDir[0] : ux, sdy = info.sprueDir ? info.sprueDir[1] : uy;
+      const edge = sdx > 0.5 ? X1 : sdx < -0.5 ? X0 : null, edgeY = sdy > 0.5 ? Y1 : sdy < -0.5 ? Y0 : null;
+      const ex = edge !== null ? edge + sdx * 0.1 : L0[0], ey = edgeY !== null ? edgeY + sdy * 0.1 : L0[1];
       const L = Math.hypot(ex - L0[0], ey - L0[1]);
       ch.push(seg([ex, ey, zp], [L0[0], L0[1], zp], sprueR0, Math.max(rr, sprueR0 + L * taper)));
       info.sprueTop = [ex, ey, zp]; info.feedLen = L;
@@ -598,14 +637,15 @@ export function buildMould(M, part, mesh, o) {
         for (const c of cores) { if (Math.abs(c.d[2]) > 0.5) continue; const px = -c.d[1], py = c.d[0], lat = Math.abs((x - c.axisPt[0]) * px + (y - c.axisPt[1]) * py), along = (x - c.axisPt[0]) * c.d[0] + (y - c.axisPt[1]) * c.d[1]; if (along > 0 && lat < c.hs / 2 + rh + 2) return false; }
         return true;
       };
+      const used = []; // spacing holds across faces too, or two slots near a corner cut it off
       for (const [fi, [fx, fy]] of faces.entries()) {
         if (fi >= 2 && slots.length >= 4) break;
-        let n = 0; const used = [];
+        let n = 0;
         for (const t of [0.25, 0.75, 0.15, 0.85, 0.35, 0.65, 0.5, 0.1, 0.9, 0.2, 0.8, 0.3, 0.7, 0.4, 0.6, 0.45, 0.55]) {
           if (n >= 2) break;
           const x = fx ? (fx < 0 ? X0 + inset : X1 - inset) : X0 + (X1 - X0) * t, y = fy ? (fy < 0 ? Y0 + inset : Y1 - inset) : Y0 + (Y1 - Y0) * t;
-          if (!okSlot(x, y) || used.some(u => Math.hypot(u[0] - x, u[1] - y) < 18)) continue;
-          used.push([x, y]); n++;
+          if (!okSlot(x, y) || used.some(u => Math.hypot(u[0] - x, u[1] - y) < 18 + (u[2] !== fx || u[3] !== fy ? 2 * inset : 0))) continue;
+          used.push([x, y, fx, fy]); n++; (info.slotXY = info.slotXY || []).push([+x.toFixed(2), +y.toFixed(2), fx, fy]);
           // local slot opens toward +Y; turn it to face the side it opens to
           const yaw = fy > 0 ? 0 : fy < 0 ? 180 : fx > 0 ? -90 : 90;
           slots.push(K(K(clampSlot(M, Z1 - Z0, bolt, inset + 1).rotate([0, 0, yaw])).translate([x, y, Z0])));
@@ -624,16 +664,17 @@ export function buildMould(M, part, mesh, o) {
   // drop zero-volume slivers left where cut faces coincide
   const clean = man => { const parts = man.decompose(), keepP = parts.filter(q => q.volume() > 1); if (keepP.length === parts.length) { parts.forEach(q => q.delete()); return man; } const r = Manifold.compose(keepP); parts.forEach(q => q.delete()); man.delete(); return r; };
   A = clean(A); B = clean(B);
+  for (const [nm, h] of [['A', A], ['B', B]]) { const n = h.decompose().filter(q => q.volume() > 1).length; if (n > 1) info.warnings.push(`Half ${nm} comes out in ${n} pieces; something cuts a part of it loose. Try moving the gate or turning off clamp slots.`); }
   const feedVol = chan ? (() => { const c = chan.subtract(part), v = c.volume(); c.delete(); return v; })() : 0;
   info.block = { x0: X0, y0: Y0, z0: Z0, x1: X1, y1: Y1, z1: Z1, w: X1 - X0, d: Y1 - Y0, h: Z1 - Z0 };
   info.partVol = part.volume(); info.feedVol = feedVol; info.gateP = gateP; info.gateDir = gateDir; info.pins = pinPos.length; info.bolts = boltPos.length;
   // press orientation dims
-  if (o.mode === 'vice' && gateP) { const alongX = Math.abs(gateDir[0]) > 0.5; info.press = { h: alongX ? X1 - X0 : Y1 - Y0, w: alongX ? Y1 - Y0 : X1 - X0, d: Z1 - Z0 }; }
+  if (o.mode === 'vice' && gateP) { const sdir = info.sprueDir || gateDir, alongX = Math.abs(sdir[0]) > 0.5; info.press = { h: alongX ? X1 - X0 : Y1 - Y0, w: alongX ? Y1 - Y0 : X1 - X0, d: Z1 - Z0 }; }
   else info.press = { h: Z1 - Z0, w: X1 - X0, d: Y1 - Y0 };
   const chanMesh = chan ? meshOf(chan) : null;
   for (const k of keep) { try { k.delete(); } catch (e) { } }
   info.cores = coreOut.length;
-  return { A, B, info, chanMesh, cores: coreOut, pins: pinOut };
+  return { A, B, info, chanMesh, cores: coreOut, pins: pinOut, partAllMesh: info.copies ? mesh : null };
 }
 function segX(p1, p2, p3, p4) { const d = (p2[0] - p1[0]) * (p4[1] - p3[1]) - (p2[1] - p1[1]) * (p4[0] - p3[0]); if (Math.abs(d) < 1e-12) return false; const t = ((p3[0] - p1[0]) * (p4[1] - p3[1]) - (p3[1] - p1[1]) * (p4[0] - p3[0])) / d, u = ((p3[0] - p1[0]) * (p2[1] - p1[1]) - (p3[1] - p1[1]) * (p2[0] - p1[0])) / d; return t > 0 && t < 1 && u >= 0 && u <= 1; }
 function distSeg(p, a, b) { const dx = b[0] - a[0], dy = b[1] - a[1], l = dx * dx + dy * dy; let t = l ? ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l : 0; t = Math.max(0, Math.min(1, t)); return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy); }
@@ -876,6 +917,19 @@ export function insertHead(M, c, hz, tf, P, grip, clr) {
   const pocket = locked ? Manifold.union([box(hs + 2 * clr, hz - clr, kt + clr), box(ns + 2 * clr, kt - 0.01, tf + 1)]) : Manifold.union([box(hs + 2 * clr, hz - clr, tf + 1)]);
   all.forEach(m => m.delete());
   return { head, pocket, locked };
+}
+// an insert of a part copy turned by rot (0 or 180° about Z) and moved by t
+export function moveCore(c, rot, t) {
+  if (!rot && !t[0] && !t[1]) return { ...c };
+  const map = p => { const q = rot ? [-p[0], -p[1], p[2]] : p; return [q[0] + t[0], q[1] + t[1], q[2]]; };
+  const d = rot ? [-c.d[0], -c.d[1], c.d[2]] : c.d, D = DIRS.find(e => Math.abs(e.d[0] - d[0]) + Math.abs(e.d[1] - d[1]) + Math.abs(e.d[2] - d[2]) < 1e-6);
+  const inv = c.rot.map(v => -v), toNew = p => rotPoint(D.r, map(rotPoint(inv, p)));
+  const poly = c.poly.map(([x, y]) => { const q = toNew([x, y, c.top]); return [q[0], q[1]]; });
+  const zOf = z => toNew([c.poly[0][0], c.poly[0][1], z])[2];
+  const out = { ...c, name: D.n, d: D.d, rot: D.r, poly: sArea(poly) < 0 ? poly.reverse() : poly, top: zOf(c.top), zIn: zOf(c.zIn), axisPt: map(c.axisPt) };
+  if (c.zEnd != null) out.zEnd = zOf(c.zEnd); if (c.zOpen != null) out.zOpen = zOf(c.zOpen); if (c.zMin != null) out.zMin = zOf(c.zMin);
+  if (c.cx != null) { const q = rotPoint(D.r, out.axisPt); out.cx = q[0]; out.cy = q[1]; }
+  return out;
 }
 export function inCores(cores, p, m = 0) {
   for (const k of cores) { const q = rotPoint(k.rot, p); if (q[2] < k.zIn - m || q[2] > k.top + 50) continue; if (pip([q[0], q[1]], k.poly) || (m > 0 && polyDist([q[0], q[1]], k.poly) < m)) return true; }
