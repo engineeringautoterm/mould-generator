@@ -506,6 +506,19 @@ export function buildMould(M, part, mesh, o) {
     const land = 1.5, ux = gateDir[0], uy = gateDir[1], two = info.gates.length > 1;
     // gate: rectangular land from runner end into the cavity
     const gl = land + 1.2, gate0 = K(K(Manifold.cube([gl, o.gateW, o.gateT])).translate([-1.2, -o.gateW / 2, 0]));
+    if (o.gateStyle === 'tunnel') {
+      // tunnel (sub) gate: a small cone from the runner end, dipping below the split line into the part wall;
+      // when the part and runner come apart the plastic snaps at the tip, so there is no gate to trim
+      const tip = (o.tunnelD || (mat.pins === 'printed' ? 1.2 : 1.0)) / 2; info.tunnel = [];
+      info.gates.forEach((g, i) => {
+        const d = info.gateDirs ? info.gateDirs[i] : [ux, uy], q = [g[0] - d[0] * 0.6, g[1] - d[1] * 0.6], hs = zHits(mesh, q[0], q[1]);
+        const below = hs.length ? zp - Math.min(...hs) : 0, above = hs.length ? Math.max(...hs) - zp : 0, sg = below >= above ? -1 : 1, e = Math.max(0.8, Math.min(2.2, (sg < 0 ? below : above) - 0.8));
+        const A = [g[0] + d[0] * land, g[1] + d[1] * land, zp], T = [g[0] - d[0] * 0.3, g[1] - d[1] * 0.3, zp + sg * e];
+        ch.push(seg(A, T, Math.max(tip + 0.6, rr * 0.75), tip)); ch.push(K(Manifold.sphere(rr, 24)).translate(A));
+        info.tunnel.push({ g, depth: e, side: sg < 0 ? 'B' : 'A' });
+        if ((sg < 0 ? below : above) < 1.4) info.warnings.push('The wall at the gate is too shallow for a tunnel gate; it enters right at the split line.');
+      });
+    } else
     info.gates.forEach((g, i) => { const d = info.gateDirs ? info.gateDirs[i] : [ux, uy]; ch.push(K(K(gate0.rotate([0, 0, Math.atan2(d[1], d[0]) / D2R])).translate([g[0], g[1], gz0]))); });
     // with two gates the runner splits at the sprue end: a cross runner, then a short leg to each gate
     const S0 = [info.sprue.x, info.sprue.y];
@@ -631,11 +644,12 @@ export function buildMould(M, part, mesh, o) {
       pinsB.push(K(Manifold.union([cyl(pinH - 1, pinR), K(cyl(1.01, pinR, pinR - 0.8).translate([0, 0, pinH - 1]))])).translate([x, y, zp - 0.01]));
       pinsA.push(cyl(pinH + 0.5, pinR + o.pinClear).translate([x, y, zp - 0.01]));
     } else {
-      const dh = Math.min(10, o.roof - 2);
+      const dh = Math.min(10, o.roof - 2); info.dowel = { d: 6, depth: dh };
       pinsA.push(cyl(dh, pinR).translate([x, y, zp - 0.01])); pinsB.push(cyl(dh, pinR).translate([x, y, zp - dh + 0.01]));
     }
   }
   const bolts = boltPos.map(([x, y]) => cyl(Z1 - Z0 + 2, 2.75).translate([x, y, Z0 - 1]));
+  if (boltPos.length) { const need = Z1 - Z0 + 1 + 4 + 2; info.boltThrough = { d: 5, L: [25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 80, 90, 100, 110, 120].find(l => l >= need) || Math.ceil(need / 10) * 10 }; }
   // pry slots at two opposite corners
   const pry = o.pry ? [[X0, Y0], [X1, Y1]].map(([x, y]) => K(K(Manifold.cube([10, 10, 3], true)).rotate([0, 0, 45])).translate([x, y, zp])) : [];
   // ---- assemble ----
@@ -995,6 +1009,55 @@ export function backPins(M, o, c) {
     if (Math.min(c0[0] - Ls / 2 - c.X0, c.X1 - c0[0] - Ls / 2, c0[1] - W / 2 - c.Y0, c.Y1 - c0[1] - W / 2) < 0 && a === 'x' || Math.min(c0[1] - Ls / 2 - c.Y0, c.Y1 - c0[1] - Ls / 2) < 0 && a === 'y') warn.push(`Strip ${si + 1} runs off the mould; make the walls wider.`);
   });
   return { cut, solids: [...solids, ...strips], table, warn, rects };
+}
+// ---------- single-stroke lettering for marks in the cavity ----------
+// glyphs on a 4 × 6 grid (x right, y up), strokes as point lists
+const GLYPHS = {
+  A: [[0, 0, 0, 4, 2, 6, 4, 4, 4, 0], [0, 3, 4, 3]], B: [[0, 0, 0, 6, 3, 6, 4, 5, 4, 4, 3, 3, 0, 3], [3, 3, 4, 2, 4, 1, 3, 0, 0, 0]], C: [[4, 5, 3, 6, 1, 6, 0, 5, 0, 1, 1, 0, 3, 0, 4, 1]],
+  D: [[0, 0, 0, 6, 2, 6, 4, 4, 4, 2, 2, 0, 0, 0]], E: [[4, 6, 0, 6, 0, 0, 4, 0], [0, 3, 3, 3]], F: [[4, 6, 0, 6, 0, 0], [0, 3, 3, 3]], G: [[4, 5, 3, 6, 1, 6, 0, 5, 0, 1, 1, 0, 3, 0, 4, 1, 4, 3, 2, 3]],
+  H: [[0, 0, 0, 6], [4, 0, 4, 6], [0, 3, 4, 3]], I: [[1, 6, 3, 6], [2, 6, 2, 0], [1, 0, 3, 0]], J: [[4, 6, 4, 1, 3, 0, 1, 0, 0, 1]], K: [[0, 0, 0, 6], [4, 6, 0, 2], [1.4, 3.4, 4, 0]],
+  L: [[0, 6, 0, 0, 4, 0]], M: [[0, 0, 0, 6, 2, 3, 4, 6, 4, 0]], N: [[0, 0, 0, 6, 4, 0, 4, 6]], O: [[1, 0, 0, 1, 0, 5, 1, 6, 3, 6, 4, 5, 4, 1, 3, 0, 1, 0]],
+  P: [[0, 0, 0, 6, 3, 6, 4, 5, 4, 4, 3, 3, 0, 3]], Q: [[1, 0, 0, 1, 0, 5, 1, 6, 3, 6, 4, 5, 4, 1, 3, 0, 1, 0], [2.5, 1.5, 4, 0]], R: [[0, 0, 0, 6, 3, 6, 4, 5, 4, 4, 3, 3, 0, 3], [2, 3, 4, 0]],
+  S: [[4, 5, 3, 6, 1, 6, 0, 5, 0, 4, 1, 3, 3, 3, 4, 2, 4, 1, 3, 0, 1, 0, 0, 1]], T: [[0, 6, 4, 6], [2, 6, 2, 0]], U: [[0, 6, 0, 1, 1, 0, 3, 0, 4, 1, 4, 6]], V: [[0, 6, 2, 0, 4, 6]],
+  W: [[0, 6, 1, 0, 2, 3, 3, 0, 4, 6]], X: [[0, 0, 4, 6], [0, 6, 4, 0]], Y: [[0, 6, 2, 3, 4, 6], [2, 3, 2, 0]], Z: [[0, 6, 4, 6, 0, 0, 4, 0]],
+  0: [[1, 0, 0, 1, 0, 5, 1, 6, 3, 6, 4, 5, 4, 1, 3, 0, 1, 0], [0.5, 1, 3.5, 5]], 1: [[1, 5, 2, 6, 2, 0], [1, 0, 3, 0]], 2: [[0, 5, 1, 6, 3, 6, 4, 5, 4, 4, 0, 0, 4, 0]],
+  3: [[0, 5, 1, 6, 3, 6, 4, 5, 4, 4, 3, 3, 1.5, 3], [3, 3, 4, 2, 4, 1, 3, 0, 1, 0, 0, 1]], 4: [[3, 0, 3, 6, 0, 2, 4, 2]], 5: [[4, 6, 0, 6, 0, 3, 3, 3, 4, 2, 4, 1, 3, 0, 0, 0]],
+  6: [[3, 6, 1, 6, 0, 5, 0, 1, 1, 0, 3, 0, 4, 1, 4, 2, 3, 3, 0, 3]], 7: [[0, 6, 4, 6, 1.5, 0]], 8: [[1, 3, 0, 4, 0, 5, 1, 6, 3, 6, 4, 5, 4, 4, 3, 3, 1, 3, 0, 2, 0, 1, 1, 0, 3, 0, 4, 1, 4, 2, 3, 3]],
+  9: [[4, 3, 1, 3, 0, 4, 0, 5, 1, 6, 3, 6, 4, 5, 4, 1, 3, 0, 1, 0]], '-': [[0.5, 3, 3.5, 3]], '.': [[1.8, 0, 2.2, 0]], '/': [[0, 0, 4, 6]], '>': [[0.5, 5, 3.5, 3, 0.5, 1]], '<': [[3.5, 5, 0.5, 3, 3.5, 1]],
+  '+': [[2, 1.5, 2, 4.5], [0.5, 3, 3.5, 3]], ':': [[2, 1, 2, 1.3], [2, 4, 2, 4.3]], '%': [[0, 0, 4, 6], [0.5, 5.5, 0.6, 5.5], [3.4, 0.5, 3.5, 0.5]], '(': [[2.5, 6, 1.5, 4.5, 1.5, 1.5, 2.5, 0]], ')': [[1.5, 6, 2.5, 4.5, 2.5, 1.5, 1.5, 0]],
+};
+// text as a CrossSection, height h mm, centred on the origin; letters run along +X
+export function textSection(M, text, h, minStroke = 0.35) {
+  const { CrossSection } = M, s = h / 6, w = Math.max(minStroke, h * 0.13), r = w / 2, adv = 5.2 * s, parts = [];
+  const chars = [...String(text).toUpperCase()]; let x = 0;
+  for (const ch of chars) {
+    const g = GLYPHS[ch];
+    if (g) for (const st of g) {
+      const pts = []; for (let i = 0; i < st.length; i += 2) pts.push([x + st[i] * s, st[i + 1] * s]);
+      for (let i = 0; i + 1 < pts.length; i++) { const [a, b] = [pts[i], pts[i + 1]], dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1e-6, nx = -dy / L * r, ny = dx / L * r;
+        parts.push(new CrossSection([[[a[0] + nx, a[1] + ny], [a[0] - nx, a[1] - ny], [b[0] - nx, b[1] - ny], [b[0] + nx, b[1] + ny]]])); }
+      for (const p of pts) parts.push(CrossSection.circle(r, 12).translate(p));
+    }
+    x += adv;
+  }
+  if (!parts.length) return null;
+  const u = CrossSection.union(parts); parts.forEach(p => p.delete());
+  const tw = x - adv + 4 * s, out = u.translate([-tw / 2, -h / 2]); u.delete();
+  return { cs: out, width: tw };
+}
+// a mark solid on the part surface at p with outward normal n: raised (added to the part) or recessed (cut from it)
+export function markSolid(M, mk) {
+  const t = textSection(M, mk.text, mk.size, mk.minStroke); if (!t) return null;
+  const n = mk.n, L = Math.hypot(...n) || 1, nz = [n[0] / L, n[1] / L, n[2] / L];
+  // letters read along X (or Y when the face looks along X), upright toward +Y / +Z
+  let ux = Math.abs(nz[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]; const d = ux[0] * nz[0] + ux[1] * nz[1] + ux[2] * nz[2];
+  ux = [ux[0] - d * nz[0], ux[1] - d * nz[1], ux[2] - d * nz[2]]; const ul = Math.hypot(...ux); ux = ux.map(v => v / ul);
+  const uy = [nz[1] * ux[2] - nz[2] * ux[1], nz[2] * ux[0] - nz[0] * ux[2], nz[0] * ux[1] - nz[1] * ux[0]];
+  const z0 = mk.raised ? -0.4 : -mk.depth, z1 = mk.raised ? mk.depth : 0.4;
+  const e = t.cs.extrude(z1 - z0).translate([0, 0, z0]); t.cs.delete();
+  const rot = mk.rot || 0, c = Math.cos(rot * Math.PI / 180), s = Math.sin(rot * Math.PI / 180), ax = ux.map((v, i) => c * v + s * uy[i]), ay = uy.map((v, i) => -s * ux[i] + c * v);
+  const m = [ax[0], ax[1], ax[2], 0, ay[0], ay[1], ay[2], 0, nz[0], nz[1], nz[2], 0, mk.p[0], mk.p[1], mk.p[2], 1]; // column-major 4×4
+  const out = e.transform(m); e.delete(); return out;
 }
 export function insertHead(M, c, hz, tf, P, grip, clr) {
   const { Manifold } = M, hs = c.hs, ns = Math.min(hs - 3, Math.max(c.size + 2, hs * 0.55)), lip = Math.min(3, Math.max(1.5, P * 0.4)), kt = tf - lip, all = [];

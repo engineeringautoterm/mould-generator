@@ -53,7 +53,7 @@ summary{cursor:pointer;color:var(--acc);font-size:14px;padding:4px 0}
 .ex{display:flex;gap:8px;align-items:center;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:4px 10px;font-size:13px}
 .ex input{width:110px}
 .fillbar{position:absolute;left:12px;right:12px;bottom:12px;display:flex;gap:10px;align-items:center;background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:6px 10px}
-.fillbar[hidden]{display:none}
+.fillbar[hidden]{display:none!important}
 .fillbar input{flex:1}
 .fillbar .btn{min-height:34px;padding:4px 14px}
 #fpct{white-space:nowrap;font-variant-numeric:tabular-nums;min-width:7.5em;text-align:right}
@@ -65,6 +65,7 @@ summary{cursor:pointer;color:var(--acc);font-size:14px;padding:4px 0}
 .gview .ln{color:var(--mut);display:inline-block;min-width:5.5ch}
 .ttab{overflow-x:auto}.ttab table{border-collapse:collapse;font-size:13px;min-width:520px}.ttab th,.ttab td{padding:3px 4px;text-align:left;border-bottom:1px solid var(--line)}.ttab input{width:64px;font-size:14px;padding:3px 4px}
 @media(max-width:600px){.gview{top:auto;bottom:66px;right:12px;left:12px;width:auto;max-height:28%}}
+.key .seg{display:inline-flex!important;width:auto!important;margin:0 4px 0 0!important}.key .seg button{flex:0 0 auto;padding:2px 10px!important;min-height:0!important;font-size:12px}
 .key{position:absolute;left:12px;bottom:12px;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:6px 10px;font-size:12px;display:flex;gap:12px;flex-wrap:wrap}
 .key em{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
 .busy{position:absolute;right:12px;bottom:12px;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:6px 10px;font-size:13px}
@@ -89,8 +90,8 @@ summary{cursor:pointer;color:var(--acc);font-size:14px;padding:4px 0}
     <div id="mouldPanel">
 
     <section class="step"><h2><i>1</i>Part</h2>
-      <label class="drop" id="drop" for="file"><b>Drop an STL, 3MF or STEP file</b> or tap to choose<br><span id="pname" class="meta">Showing sample part: cap with boss and tab</span></label>
-      <input type="file" id="file" accept=".stl,.step,.stp,.3mf" hidden>
+      <label class="drop" id="drop" for="file"><b>Drop an STL, 3MF or STEP file</b> (or a saved project) or tap to choose<br><span id="pname" class="meta">Showing sample part: cap with boss and tab</span></label>
+      <input type="file" id="file" accept=".stl,.step,.stp,.3mf,.json" hidden>
       <div class="row" style="margin-top:8px">
         <select id="units" style="width:auto"><option value="1">mm</option><option value="10">cm</option><option value="25.4">inch</option></select>
         <button class="btn" id="orAuto">Auto orient</button>
@@ -106,6 +107,7 @@ summary{cursor:pointer;color:var(--acc);font-size:14px;padding:4px 0}
       <div class="seg" id="mode" style="margin-bottom:8px"><button data-v="vice" title="Mould stands with the split line vertical; nozzle sits on the split line">Sprue on split line</button><button data-v="stacked" title="Halves stacked; sprue drops through the top half">Sprue through top</button><button data-v="three" title="Base plate plus two side halves that open left and right; sprue on top between them">3-part</button></div>
       <div class="seg" id="cav" style="margin-bottom:8px"><button data-v="1">1 cavity</button><button data-v="2">2 cavities</button><button data-v="4">4 cavities</button></div>
       <label class="f"><span>Plastic</span><select id="plastic"></select></label>
+      <details id="calibBox"><summary>Calibrate shrinkage from a test shot</summary><div id="calibBody" style="margin-top:8px"></div></details>
     </section>
 
     <section class="step"><h2><i>3</i>Draft, inserts and feed</h2>
@@ -114,12 +116,14 @@ summary{cursor:pointer;color:var(--acc);font-size:14px;padding:4px 0}
       <div id="draftCustom" hidden><label class="f"><span>Draft angle, °</span><input type="number" id="draftDeg" min="0.25" max="5" step="0.25" value="1.5"></label></div>
       <div id="coreMsg"></div>
       <div id="pinMsg" class="msg" hidden></div>
+      <details id="markBox"><summary>Text and markings</summary><div id="markBody" style="margin-top:8px"></div></details>
       <div id="feedMsg" class="msg"></div>
       <div id="fillMsg" class="msg">Open the <b>Fill</b> view to preview how the plastic flows in.</div>
       <div class="row"><button class="btn" id="feedReset">Reset gate to auto</button><span class="meta">Use Place gate in the 3D view to choose a spot.</span></div>
       <details id="adj"><summary>Adjust gate and runner</summary>
         <div class="seg" id="gateType" style="margin:6px 0 8px"><button data-v="direct">Direct gate</button><button data-v="side">Side gate + runner</button></div>
         <div class="seg" id="gateN" style="margin:0 0 8px"><button data-v="1">One gate</button><button data-v="2">Two gates</button></div>
+        <div class="seg" id="gateStyle" style="margin:0 0 8px"><button data-v="edge" title="Flat gate on the split line; trim it off after the shot">Edge gate</button><button data-v="tunnel" title="Small cone under the split line; snaps off when you pull the runner away">Tunnel gate</button></div>
         <div id="feedFields"></div>
       </details>
     </section>
@@ -130,6 +134,8 @@ summary{cursor:pointer;color:var(--acc);font-size:14px;padding:4px 0}
         <div class="dl" id="dlCores"></div>
         <div class="dl" id="dlPins"></div>
         <button class="btn" id="dlP">Moulded part STL (with draft and shrinkage)</button>
+        <button class="btn" id="projSave">Save project (part and all settings)</button>
+        <button class="btn" id="sheetBtn">Setup sheet (print or save as PDF)</button>
       </div>
       <p class="meta" id="dlStatus">Halves are exported parting face up, in mm.</p>
       <details><summary>More settings</summary>
@@ -218,6 +224,10 @@ summary{cursor:pointer;color:var(--acc);font-size:14px;padding:4px 0}
 </div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<div id="sheetOv" hidden style="position:fixed;inset:0;z-index:50;background:rgba(10,15,25,.55);display:flex;flex-direction:column;padding:12px;gap:8px">
+  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><button class="btn pri" id="sheetPrint">Print / save as PDF</button><button class="btn" id="sheetDl">Download the sheet</button><button class="btn" id="sheetClose">Close</button><span id="sheetNote" class="meta" style="color:#fff"></span></div>
+  <iframe id="sheetFrame" title="Setup sheet" style="flex:1;border:0;border-radius:8px;background:#fff;width:100%"></iframe>
+</div>
 <script type="module">
 import Module from './manifold.js';
 import * as C from './core.js';
@@ -227,7 +237,7 @@ import * as CAM from './cam.js';
 const $ = id => document.getElementById(id);
 const DENS = { PP: .9, HDPE: .95, LDPE: .92, ABS: 1.05, PS: 1.05, PA6: 1.13, POM: 1.41, TPU: 1.2, PLA: 1.24, PETG: 1.27 };
 const S = { mach: 'mini', mat: 'sla', mode: null, plastic: 'PP', units: 1, orient: 0, draft: 'none', draftDeg: 1.5, show: 'mould',
-  over: {}, adv: {}, vents: true, slots: true, bolts: null, pry: true, picking: false, name: 'sample', coreOff: {}, ventAt: [], gateN: '1', pins: { on: null, ejectAuto: true, ejectAt: [] }, cav: '1' };
+  over: {}, adv: {}, vents: true, slots: true, bolts: null, pry: true, picking: false, name: 'sample', coreOff: {}, ventAt: [], gateN: '1', pins: { on: null, ejectAuto: true, ejectAt: [] }, cav: '1', gateStyle: 'edge' };
 let M, base = null, res = null, part = null, partMesh = null, autoF = null, zpAuto = 0;
 
 // ---------- three ----------
@@ -259,21 +269,22 @@ function seg(id, key, cb) {
   el.addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; S[key] = b.dataset.v; set(); cb && cb(); });
   return set;
 }
-const segs = [seg('mach', 'mach', () => { S.over = {}; S.adv = {}; schedule(2); }), seg('mat', 'mat', () => { S.adv = {}; schedule(2); }), seg('mode', 'mode', () => { S.over = {}; S.ventAt = []; delete S.adv.zp; schedule(0); }), seg('cav', 'cav', () => { S.ventAt = []; S.ventLast = null; draw.fitted = false; schedule(3); }),
+const segs = [seg('mach', 'mach', () => { S.over = {}; S.adv = {}; renderCalib(); schedule(1); }), seg('mat', 'mat', () => { S.adv = {}; renderCalib(); schedule(1); }), seg('mode', 'mode', () => { S.over = {}; S.ventAt = []; delete S.adv.zp; schedule(0); }), seg('gateStyle', 'gateStyle', () => schedule(3)), seg('cav', 'cav', () => { S.ventAt = []; S.ventLast = null; draw.fitted = false; schedule(3); }),
   seg('draftMode', 'draft', () => { $('draftCustom').hidden = S.draft !== 'custom'; schedule(1); }), seg('show', 'show', () => draw()),
   seg('gateType', 'gate', () => { S.over.gateType = S.gate; schedule(3); }),
   seg('gateN', 'gateN', () => { S.over.gates = +S.gateN; S.ventAt = []; schedule(3); })];
 const syncSegs = () => segs.forEach(f => f());
 $('plastic').innerHTML = Object.entries(C.PLASTICS).map(([k, v]) => `<option value="${k}">${k} (${v} %)</option>`).join('');
-$('plastic').onchange = e => { S.plastic = e.target.value; delete S.adv.shrink; schedule(1); };
-$('units').onchange = e => { S.units = +e.target.value; schedule(0); };
+$('plastic').onchange = e => { S.plastic = e.target.value; delete S.adv.shrink; renderCalib(); schedule(1); };
+$('units').onchange = e => { if (S.marks && S.marks.length) { S.marks = []; renderMarks(); } S.units = +e.target.value; schedule(0); };
 $('draftDeg').oninput = e => { S.draftDeg = +e.target.value || 0; schedule(1); };
-$('orAuto').onclick = () => { if (effMode() === 'three') S.orient3 = T.autoOrient3(M, scaled()); else S.orient = C.autoOrient(M, scaled()); delete S.adv.zp; S.over = {}; S.ventAt = []; schedule(0); };
-$('orTurn').onclick = () => { if (effMode() === 'three') S.orient3 = ((S.orient3 ?? 0) + 1) % T.ORIENTS3.length; else S.orient = (S.orient + 1) % C.ORIENTS.length; delete S.adv.zp; S.over = {}; S.ventAt = []; schedule(0); };
+$('orAuto').onclick = () => { if (S.marks && S.marks.length) { S.marks = []; renderMarks(); } if (effMode() === 'three') S.orient3 = T.autoOrient3(M, scaled()); else S.orient = C.autoOrient(M, scaled()); delete S.adv.zp; S.over = {}; S.ventAt = []; schedule(0); };
+$('orTurn').onclick = () => { if (S.marks && S.marks.length) { S.marks = []; renderMarks(); } if (effMode() === 'three') S.orient3 = ((S.orient3 ?? 0) + 1) % T.ORIENTS3.length; else S.orient = (S.orient + 1) % C.ORIENTS.length; delete S.adv.zp; S.over = {}; S.ventAt = []; schedule(0); };
 $('sample').onchange = e => { const v = e.target.value; e.target.value = ''; if (v === 'cap') setBase(C.samplePart(M), 'sample'); if (v === 'tee') { setBase(C.sampleTee(M), 'sample tee'); }
   if (v === 'hook') { $('busy').hidden = false; $('busy').textContent = 'Loading the casing hook…'; fetch('./samples/casing-hook.json').then(r => r.json()).then(j => { const bin = atob(j.data), b = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i); const man = C.toManifold(M, C.parseSTL(b.buffer)); setBase(man, 'casing hook'); S.orient = C.autoOrient(M, scaled()); S.orient3 = null; schedule(0); }).catch(e => { $('busy').textContent = 'Could not load the sample: ' + e.message; }); }
   if (v === 'panel') { $('busy').hidden = false; $('busy').textContent = 'Loading the back panel…'; fetch('./samples/back-panel.json').then(r => r.json()).then(j => { const bin = atob(j.data), b = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i); const man = C.toManifold(M, C.parseSTL(b.buffer)); setBase(man, 'back panel'); S.orient = C.autoOrient(M, scaled()); S.orient3 = null; schedule(0); }).catch(e => { $('busy').textContent = 'Could not load the sample: ' + e.message; }); } };
 $('explode').oninput = () => place();
+$('key').addEventListener('click', e => { const b = e.target.closest('button[data-ck]'); if (!b) return; S.checkView = b.dataset.ck; draw(); });
 $('fitv').onclick = () => { draw.fitted = false; draw(true); };
 $('feedReset').onclick = () => { S.over = {}; S.ventAt = []; schedule(3); };
 for (const k of ['vents', 'pry', 'slots']) $(k).onchange = e => { S[k] = e.target.checked; schedule(3); };
@@ -289,6 +300,7 @@ drop.addEventListener('drop', e => { const f = e.dataTransfer.files[0]; f && loa
 async function loadFile(f) {
   $('busy').hidden = false; $('busy').textContent = 'Reading ' + f.name + '…';
   try {
+    if (/\.json$/i.test(f.name)) { await openProject(JSON.parse(await f.text())); return; }
     const isStep = /\.(step|stp)$/i.test(f.name), is3mf = /\.3mf$/i.test(f.name), buf = await f.arrayBuffer();
     const mesh = isStep ? await readStep(buf) : is3mf ? await C.parse3MF(buf) : C.parseSTL(buf);
     let man, fixed = '';
@@ -323,7 +335,53 @@ async function readStep(buf) {
   for (const m of r.meshes) { const p = m.attributes.position.array, ix = m.index.array; for (let i = 0; i < ix.length; i++) { pos[k++] = p[ix[i] * 3]; pos[k++] = p[ix[i] * 3 + 1]; pos[k++] = p[ix[i] * 3 + 2]; } }
   const mesh = C.weld(pos, 1e-6); mesh.emptyFaces = empty; return mesh;
 }
-function setBase(m, name) { if (base) base.delete(); base = m; S.name = name; S.over = {}; S.adv = {}; S.orient = 0; S.orient3 = null; $('pname').textContent = name === 'sample' ? 'Showing sample part: cap with boss and tab' : name === 'sample tee' ? 'Showing sample part: coolant tee with barbs' : name === 'casing hook' ? 'Showing sample part: casing hook' : name === 'back panel' ? 'Showing sample part: back panel 2025-04-2-V2' : 'Loaded: ' + name; S.coreOff = {}; S.ventAt = []; S.ventLast = null; S.pins = { on: null, ejectAuto: true, ejectAt: [] }; schedule(0); }
+// ---------- shrinkage calibration from a measured test shot ----------
+const calibKey = () => `${S.plastic}|${S.mach}|${S.mat}`;
+const shrinkNow = () => S.adv.shrink ?? S.calib?.[calibKey()] ?? C.PLASTICS[S.plastic];
+try { S.calib = { ...(JSON.parse(localStorage.getItem('mouldgen.calib') || '{}')), ...(S.calib || {}) }; } catch (e) { S.calib = S.calib || {}; }
+function renderCalib() {
+  const el = $('calibBody'); if (!el) return;
+  const k = calibKey(), cal = S.calib?.[k], mach = C.MACHINES[S.mach].name, mt = S.mat === 'alu' ? 'aluminium' : 'SLA';
+  el.innerHTML = `<p class="meta" style="margin:0 0 8px">Now using <b>${shrinkNow().toFixed(2)}%</b> for ${S.plastic} on the ${mach} in an ${mt} mould${'shrink' in S.adv ? ' (set by you under More settings)' : cal != null ? ' (from your test shot)' : ' (datasheet value)'}. Shoot a part, let it cool a day, measure it, and enter the sizes here.</p>
+    <label class="f"><span>Shrinkage the test mould was made with, %</span><input type="number" id="calUsed" step="0.05" value="${shrinkNow().toFixed(2)}"></label>
+    ${[0, 1, 2].map(i => `<div class="row" style="gap:6px;margin-bottom:6px"><input type="number" step="0.01" min="0" id="calD${i}" placeholder="Size in the part file, mm" aria-label="Size ${i + 1} in the part file, mm"><input type="number" step="0.01" min="0" id="calM${i}" placeholder="Measured on the shot, mm" aria-label="Size ${i + 1} measured, mm"></div>`).join('')}
+    <div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn" id="calGo">Work out the shrinkage</button>${cal != null ? '<button class="btn" id="calReset">Back to the datasheet value</button>' : ''}</div>
+    <div id="calOut" class="meta" style="margin-top:6px"></div>`;
+  $('calGo').onclick = () => {
+    const used = parseFloat($('calUsed').value) || 0, vals = [];
+    for (let i = 0; i < 3; i++) { const d = parseFloat($('calD' + i).value), m = parseFloat($('calM' + i).value); if (d > 0 && m > 0) vals.push((d * (1 + used / 100) / m - 1) * 100); }
+    if (!vals.length) { $('calOut').textContent = 'Enter at least one pair of sizes. Longer sizes (30 mm and up) give a better answer.'; return; }
+    const avg = vals.reduce((a, b) => a + b, 0) / vals.length, spread = Math.max(...vals) - Math.min(...vals);
+    if (avg < -1 || avg > 6) { $('calOut').textContent = `That works out to ${avg.toFixed(2)}%, which is not a believable shrinkage. Check the sizes and the value the mould was made with.`; return; }
+    $('calOut').innerHTML = `Measured shrinkage <b>${avg.toFixed(2)}%</b> from ${vals.length} size${vals.length > 1 ? 's' : ''}${vals.length > 1 ? `, spread ${spread.toFixed(2)}%` : ''}.${spread > 0.4 ? ' The sizes disagree a lot: the part may shrink differently along and across the flow, or one size was misread.' : ''} <button class="btn" id="calUse" style="margin-top:6px">Use ${avg.toFixed(2)}% for ${S.plastic} on this press</button>`;
+    $('calUse').onclick = () => { S.calib = { ...S.calib, [k]: +avg.toFixed(3) }; try { localStorage.setItem('mouldgen.calib', JSON.stringify(S.calib)); } catch (e) { } delete S.adv.shrink; renderCalib(); schedule(1); };
+  };
+  if ($('calReset')) $('calReset').onclick = () => { const c = { ...S.calib }; delete c[k]; S.calib = c; try { localStorage.setItem('mouldgen.calib', JSON.stringify(c)); } catch (e) { } delete S.adv.shrink; renderCalib(); schedule(1); };
+}
+renderCalib();
+// ---------- projects: the part plus every setting, in one file ----------
+const PROJ_KEYS = ['mach', 'mat', 'mode', 'plastic', 'units', 'orient', 'orient3', 'draft', 'draftDeg', 'over', 'adv', 'vents', 'slots', 'bolts', 'pry', 'coreOff', 'ventAt', 'ventLast', 'ventLastGates', 'gateN', 'pins', 'cav', 'marks', 'gateStyle', 'calib'];
+function b64(u8) { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); }
+function unb64(t) { const bin = atob(t), b = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i); return b; }
+$('projSave').onclick = () => {
+  if (!base) return;
+  const st = {}; for (const k of PROJ_KEYS) if (S[k] !== undefined) st[k] = S[k];
+  const proj = { app: 'mould-generator', version: 1, saved: new Date().toISOString(), name: S.name, settings: st, part: b64(new Uint8Array(C.stlBinary(C.meshOf(base), false))) };
+  save(new TextEncoder().encode(JSON.stringify(proj)), (S.name || 'part').replace(/[^\w\- ]/g, '') + '.mould.json');
+};
+async function openProject(p) {
+  if (p.app !== 'mould-generator' || !p.part) throw new Error('This is not a mould generator project file.');
+  const b = unb64(p.part), man = C.toManifold(M, C.parseSTL(b.buffer));
+  setBase(man, p.name || 'project');
+  for (const k of PROJ_KEYS) if (p.settings && k in p.settings) S[k] = p.settings[k];
+  S.pins = S.pins || { on: null, ejectAuto: true, ejectAt: [] };
+  $('plastic').value = S.plastic; $('units').value = String(S.units); $('draftDeg').value = S.draftDeg; $('draftCustom').hidden = S.draft !== 'custom';
+  for (const k of ['vents', 'pry', 'slots']) $(k).checked = !!S[k];
+  syncSegs(); if (typeof renderCalib === 'function') renderCalib(); if (typeof renderMarks === 'function') renderMarks();
+  $('pname').textContent = `Project: ${p.name || 'part'}${p.saved ? ' · saved ' + new Date(p.saved).toLocaleString() : ''}`;
+  draw.fitted = false; schedule(0);
+}
+function setBase(m, name) { if (base) base.delete(); base = m; S.name = name; S.over = {}; S.adv = {}; S.orient = 0; S.orient3 = null; $('pname').textContent = name === 'sample' ? 'Showing sample part: cap with boss and tab' : name === 'sample tee' ? 'Showing sample part: coolant tee with barbs' : name === 'casing hook' ? 'Showing sample part: casing hook' : name === 'back panel' ? 'Showing sample part: back panel 2025-04-2-V2' : 'Loaded: ' + name; S.coreOff = {}; S.ventAt = []; S.ventLast = null; S.pins = { on: null, ejectAuto: true, ejectAt: [] }; S.marks = []; if (typeof renderMarks === 'function') renderMarks(); schedule(0); }
 const scaled = () => base.scale([S.units, S.units, S.units]);
 
 // ---------- adjustable fields (semi-auto) ----------
@@ -377,7 +435,7 @@ function rebuild() {
     const mask0 = three ? C.coreMask(mesh0, [...cores0.filter(coreOn), ...fp0.down, ...fp0.side]) : C.coreMask(mesh0, cores0, coreOn);
     if (lvl <= 0) zpAuto = three ? T.autoSplit(oriented, mesh0, mask0).zp : C.autoParting(oriented, td0, mask0, env0).zp;
     const bb = oriented.boundingBox(), ax = three ? 0 : 2;
-    const adv = { zp: zpAuto, wall: mat.wall, roof: mat.roof, shrink: C.PLASTICS[S.plastic], ventD: mat.vent, nozzle: mach.nozzle, seatD: mach.seatD, seatAngle: mach.seatAngle, coreHead: 12, coreGrip: 10, coreClr: mat.pinClear, ventHoleD: S.mat === 'alu' ? 0.5 : 0.8, ...S.adv };
+    const adv = { zp: zpAuto, wall: mat.wall, roof: mat.roof, shrink: S.calib?.[calibKey()] ?? C.PLASTICS[S.plastic], ventD: mat.vent, nozzle: mach.nozzle, seatD: mach.seatD, seatAngle: mach.seatAngle, coreHead: 12, coreGrip: 10, coreClr: mat.pinClear, ventHoleD: S.mat === 'alu' ? 0.5 : 0.8, ...S.adv };
     adv.zp = Math.min(bb.max[ax], Math.max(bb.min[ax], adv.zp));
     // draft
     const pre = three ? T.classify3(mesh0, adv.zp, 0, mat.recDraft, mask0) : C.classify(td0, adv.zp, mat.recDraft, mask0, env0), tot = pre.area.reduce((a, b) => a + b, 0);
@@ -385,6 +443,8 @@ function rebuild() {
     let drafted = oriented, draftFail = false;
     if (deg > 0) { const d = three ? T.addDraft3(M, oriented, mesh0, adv.zp, deg, mask0) : C.addDraft(M, oriented, adv.zp, deg, mask0, env0); if (d) drafted = d; else draftFail = true; }
     const s = 1 + adv.shrink / 100; if (part) part.delete(); part = drafted.scale([s, s, s]); if (drafted !== oriented) drafted.delete();
+    // markings: raised letters are added to the part (so they are cut into the mould), sunk ones are cut from it
+    for (const mk of S.marks || []) { const ms = C.markSolid(M, { ...mk, minStroke: S.mat === 'alu' ? 1.05 : 0.35 }); if (!ms) continue; const np = mk.raised ? part.add(ms) : part.subtract(ms); part.delete(); ms.delete(); part = np; }
     partMesh = C.meshOf(part); const zp = adv.zp * s;
     const coresF = (three ? C.findCores(M, part, DIR3) : C.findCores(M, part)).filter(coreOn), fpF = three ? T.fixedPins(M, part) : null;
     const maskF = C.coreMask(partMesh, three ? [...coresF, ...fpF.down, ...fpF.side] : coresF);
@@ -404,13 +464,13 @@ function rebuild() {
       res.pieces.forEach(p => p.exp = () => T.stlPiece(M, p));
       res.fixed = fpF;
     } else {
-    res = C.buildMould(M, part, partMesh, { ...eff, zp, mode, mat: S.mat, wall: adv.wall, roof: adv.roof, vents: S.vents, ventD: adv.ventD, bolts, pry: S.pry, pinClear: mat.pinClear, seat: adv.seatD > 0 ? 'cone' : 'flat', seatD: adv.seatD, seatAngle: adv.seatAngle, cores: coresF, coreHead: adv.coreHead, coreGrip: adv.coreGrip, coreClr: adv.coreClr, ventAt: S.ventAt, ventHoleD: adv.ventHoleD, slots: S.slots , ventLast: S.ventLast, ventLastGates: S.ventLastGates, backPins, cavities: +S.cav });
+    res = C.buildMould(M, part, partMesh, { ...eff, zp, mode, mat: S.mat, wall: adv.wall, roof: adv.roof, vents: S.vents, ventD: adv.ventD, bolts, pry: S.pry, pinClear: mat.pinClear, seat: adv.seatD > 0 ? 'cone' : 'flat', seatD: adv.seatD, seatAngle: adv.seatAngle, cores: coresF, coreHead: adv.coreHead, coreGrip: adv.coreGrip, coreClr: adv.coreClr, ventAt: S.ventAt, ventHoleD: adv.ventHoleD, slots: S.slots , ventLast: S.ventLast, ventLastGates: S.ventLastGates, backPins, cavities: +S.cav, gateStyle: S.gateStyle });
     const rA = res.A, rB = res.B;
     res.pieces = [{ key: 'A', name: mode === 'vice' ? 'Half A' : 'Half A (nozzle side)', man: rA, out: [0, 0, 1], exp: () => C.stlBinary(C.meshOf(rA), true) }, { key: 'B', name: 'Half B', man: rB, out: [0, 0, -1], exp: () => C.stlBinary(C.meshOf(rB), false) }];
     }
     const CNCROT = { A: [180, 0, 0], B: [0, 0, 0], base: [0, 0, 0], left: [0, -90, 0], right: [0, 90, 0] };
     res.pieces.forEach(p => p.cnc = CNCROT[p.key] || [0, 0, 0]);
-    res.post = post; res.tot = tot; res.zp = zp; res.eff = eff; res.mode = mode; res.coresF = coresF;
+    res.walls = F.wallThickness(M, part, partMesh); res.post = post; res.tot = tot; res.zp = zp; res.eff = eff; res.mode = mode; res.coresF = coresF;
     if (S.over.gateAt && res.info.gateDir) eff.angle = Math.round((Math.atan2(res.info.gateDir[1], res.info.gateDir[0]) / Math.PI * 180 + 360) % 360);
     $('bolts').checked = bolts;
     $('cav').hidden = three; if (three && S.cav !== '1') S.cav = '1';
@@ -429,11 +489,14 @@ function report(pre, post, tot, deg, draftFail, eff, mode, mach, mat) {
   else if (noD > 0.5 || lowD > 0.5) h = `<div class="msg warn"><b>${noD.toFixed(0)}% of the walls have no draft</b>${lowD > 0.5 ? `, ${lowD.toFixed(0)}% have less than ${mat.recDraft}°` : ''}. Parts may stick. Choose Auto to add ${mat.recDraft}°.</div>`;
   else h = `<div class="msg ok"><b>Draft looks good</b> for ${mat.name.split(' (')[0].toLowerCase()} moulds (${mat.recDraft}° or more).</div>`;
   if (und > 0.3) h += `<div class="msg bad"><b>${und.toFixed(0)}% undercut</b>: these faces lock the part in the mould. Try Turn 90°, another parting height, or redesign.</div>`;
+  if (res && res.walls) { const w = res.walls, bits = []; if (w.thinPct >= 0.5) bits.push(`${w.thinPct.toFixed(0)}% thinner than ${w.thin.toFixed(1)} mm (may not fill)`); if (w.thickPct >= 0.5) bits.push(`${w.thickPct.toFixed(0)}% thicker than ${w.thick.toFixed(1)} mm (may sink or leave voids)`);
+    h += `<div class="meta" style="margin-top:6px">Walls: typically ${w.nominal.toFixed(1)} mm${bits.length ? '; ' + bits.join(', ') + '. See <b>Part check → Walls</b>.' : ', even enough.'}</div>`; }
   $('draftMsg').innerHTML = h;
   const auto = k => !(k in S.over);
   $('feedMsg').innerHTML = res.three ? `<b>Sprue on the split line</b>, from the top straight down onto the part at ${(+eff.directY).toFixed(1)} mm along the split, Ø${eff.sprueD} mm entry. ${'directY' in S.over ? 'Placed by you.' : 'Placed automatically near the middle.'} The vice closes the two side halves on it; the base slides in on two rails.`
     : eff.gateType === 'direct'
     ? `<b>Direct gate</b>: sprue drops straight onto the part at ${eff.directX.toFixed(1)}, ${eff.directY.toFixed(1)} mm, Ø${eff.sprueD} mm entry. ${auto('directX') ? 'Placed automatically on the thickest spot.' : 'Placed by you.'} <span style="color:var(--warn)">Careful: once cool, a sprue through a half can lock the part in that half so it won't come out. A side gate on the split line avoids that.</span>`
+    : S.gateStyle === 'tunnel' && res.info.tunnel ? `<b>Tunnel gate</b> Ø${S.mat === 'alu' ? '1.0' : '1.2'} mm tip, ${res.info.tunnel[0].depth.toFixed(1)} mm under the split line into the part wall (in half ${res.info.tunnel[0].side}). Pull the runner away from the part and it snaps off at the tip: nothing to trim. Fed by a Ø${eff.runnerD} mm runner from the ${mode === 'vice' ? 'sprue on the split line' : 'sprue'}.`
     : `<b>Side gate</b> ${eff.gateW}×${eff.gateT} mm, fed by a Ø${eff.runnerD} mm runner from the ${mode === 'vice' ? 'sprue on the split line' : 'sprue'}. ${'gateAt' in S.over ? 'Gate placed where you tapped; the sprue comes straight in from the nearest mould edge.' : auto('angle') ? 'Gate placed automatically near the middle of the part, clear of inserts.' : 'Gate side set by you.'}`;
   // readouts
   const i = res.info, vol = (i.partVol + i.feedVol) / 1000, g = vol * DENS[S.plastic], frac = vol / mach.shot;
@@ -477,7 +540,10 @@ function draw(refit) {
   if (show === 'fill') { drawFill(); fitCam(refit); return; }
   // part, coloured by draft check
   const cols = new Float32Array(res.post.cls.length * 9);
-  res.post.cls.forEach((c, i) => { for (let k = 0; k < 3; k++) cols.set(show === 'check' ? CLS[c] : [0.12, 0.45, 0.85], i * 9 + k * 3); });
+  const walls = show === 'check' && S.checkView === 'walls' ? (res.walls || (res.walls = F.wallThickness(M, part, partMesh))) : null;
+  const wcol = t => { if (!(t > 0)) return [0.56, 0.64, 0.73]; if (t < walls.thin) return [0.85, 0.1, 0.15]; if (t > walls.thick) return [0.98, 0.5, 0.08];
+    const u = Math.min(1, Math.abs(t - walls.nominal) / (walls.nominal * 0.6)); return [0.2 + 0.6 * u, 0.7 - 0.05 * u, 0.35 - 0.15 * u]; };
+  res.post.cls.forEach((c, i) => { const col = walls ? wcol(walls.th[i]) : show === 'check' ? CLS[c] : [0.12, 0.45, 0.85]; for (let k = 0; k < 3; k++) cols.set(col, i * 9 + k * 3); });
   objs.part = new THREE.Mesh(geo(partMesh, cols), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, side: THREE.DoubleSide, clippingPlanes: planes }));
   grp.add(objs.part);
   for (const cp of (res.info.copies || []).slice(1)) { const m = new THREE.Mesh(objs.part.geometry, objs.part.material); m.rotation.z = cp.rot * Math.PI / 180; m.position.set(cp.t[0], cp.t[1], 0); grp.add(m); (objs.partCopies = objs.partCopies || []).push(m); }
@@ -495,8 +561,11 @@ function draw(refit) {
       return m; });
   }
   place();
-  $('key').innerHTML = show === 'check'
-    ? `<span><em style="background:#8fa3ba"></em>OK</span><span><em style="background:#f2c733"></em>Low draft</span><span><em style="background:#fa8014"></em>No draft</span><span><em style="background:#d91a26"></em>Undercut</span>${res.cores.length ? '<span><em style="background:#7b4dff"></em>Formed by insert</span>' : ''}`
+  const ckSeg = `<span class="seg"><button data-ck="draft" aria-pressed="${S.checkView !== 'walls'}">Draft</button><button data-ck="walls" aria-pressed="${S.checkView === 'walls'}">Walls</button></span>`;
+  $('key').innerHTML = show === 'check' && walls
+    ? `${ckSeg}<span><em style="background:#d91a26"></em>Under ${walls.thin.toFixed(1)} mm: may not fill</span><span><em style="background:#33b35a"></em>Near ${walls.nominal.toFixed(1)} mm (typical)</span><span><em style="background:#fa8014"></em>Over ${walls.thick.toFixed(1)} mm: may sink</span>`
+    : show === 'check'
+    ? `${ckSeg}<span><em style="background:#8fa3ba"></em>OK</span><span><em style="background:#f2c733"></em>Low draft</span><span><em style="background:#fa8014"></em>No draft</span><span><em style="background:#d91a26"></em>Undercut</span>${res.cores.length ? '<span><em style="background:#7b4dff"></em>Formed by insert</span>' : ''}`
     : `${res.pieces.map((p, i) => `<span><em style="background:#${PCOL[isAlu ? 1 : 0][i].toString(16).padStart(6, '0')}"></em>${p.name}</span>`).join('')}<span><em style="background:#1f73d9"></em>Plastic shot</span>${res.cores.length ? '<span><em style="background:#7b4dff"></em>Inserts</span>' : ''}${(res.pins || []).length ? '<span><em style="background:#d4a017"></em>Pins</span><span><em style="background:#8c96a3"></em>Strips</span>' : ''}`;
   fitCam(refit);
   $('dlPieces').innerHTML = res.pieces.map((p, i) => `<button class="btn pri" data-i="${i}">${p.name} STL</button>`).join('');
@@ -603,12 +672,79 @@ renderer.domElement.addEventListener('pointerup', ev => {
   ndc.set((ev.clientX - r.left) / r.width * 2 - 1, -(ev.clientY - r.top) / r.height * 2 + 1); ray.setFromCamera(ndc, cam);
   const hit = ray.intersectObject(objs.part)[0]; if (!hit) { $('hint').textContent = 'Missed the part: tap right on it'; return; }
   const p = objs.part.worldToLocal(hit.point.clone());
+  if (S.picking === 'mark') { const nl = hit.face.normal; S.marks.push({ ...S.markDraft, text: S.markDraft.text.trim(), p: [+p.x.toFixed(3), +p.y.toFixed(3), +p.z.toFixed(3)], n: [nl.x, nl.y, nl.z] }); endPick(); renderMarks(); schedule(1); return; }
   if (S.picking === 'eject') { S.pins.ejectAt.push([+p.x.toFixed(2), +p.y.toFixed(2)]); S.pins.on = true; endPick(); S.show = 'mould'; syncSegs(); schedule(3); return; }
   if (res.three) S.over.directY = +p.y.toFixed(1);
   else if (res.eff.gateType === 'direct') { S.over.directX = +p.x.toFixed(1); S.over.directY = +p.y.toFixed(1); }
   else { S.over.gateAt = [+p.x.toFixed(2), +p.y.toFixed(2)]; delete S.over.angle; }
   S.ventAt = []; endPick(); S.show = 'mould'; syncSegs(); schedule(3);
 }, true);
+// ---------- text and markings in the cavity ----------
+S.marks = S.marks || []; S.markDraft = { text: '', size: 4, depth: 0.3, raised: true, rot: 0 };
+function renderMarks() {
+  const el = $('markBody'); if (!el) return; const d = S.markDraft, alu = S.mat === 'alu', esc = v => String(v).replace(/[<&"]/g, c => ({ '<': '&lt;', '&': '&amp;', '"': '&quot;' })[c]);
+  if (!d.text) d.text = `>${S.plastic}<`;
+  el.innerHTML = `<label class="f"><span>Text (capitals, digits, - . / : + > <)</span><input id="mkText" maxlength="40" value="${esc(d.text)}"></label>
+    <div class="row" style="gap:6px"><label class="f"><span>Letter height, mm</span><input type="number" id="mkSize" step="0.5" min="1.5" value="${d.size}"></label><label class="f"><span>Depth, mm</span><input type="number" id="mkDepth" step="0.05" min="0.1" max="1" value="${d.depth}"></label></div>
+    <div class="seg" id="mkKind" style="margin-bottom:8px"><button data-v="raised" aria-pressed="${d.raised}">Raised on the part</button><button data-v="sunk" aria-pressed="${!d.raised}">Sunk into the part</button></div>
+    <div class="seg" id="mkRot" style="margin-bottom:8px">${[0, 90, 180, 270].map(r => `<button data-v="${r}" aria-pressed="${d.rot === r}">${r}°</button>`).join('')}</div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn pri" id="mkPlace">Tap the part to place it</button><button class="btn" id="mkIso">Plastic marking &gt;${esc(S.plastic)}&lt;</button></div>
+    <p class="meta" style="margin:6px 0 0">${alu ? 'Aluminium: strokes are made at least 1.05 mm wide so the 1 mm ball-nose bit can cut them; use letters 5 mm or taller.' : 'Put markings on a face that looks up or down. On a side wall they would lock the part in.'}</p>
+    ${S.marks.length ? '<div class="meta" style="margin-top:6px">' + S.marks.map((m, i) => `${esc(m.text)} · ${m.size} mm ${m.raised ? 'raised' : 'sunk'}${Math.abs(m.n[2]) < 0.7 ? ' · <b>on a side wall: may lock the part</b>' : ''} <button class="btn" data-rm="${i}" style="min-height:0;padding:2px 8px">Remove</button>`).join('<br>') + '</div>' : ''}`;
+  $('mkText').oninput = e => { d.text = e.target.value.toUpperCase(); };
+  $('mkSize').oninput = e => { d.size = Math.max(1.5, +e.target.value || 4); };
+  $('mkDepth').oninput = e => { d.depth = Math.min(1, Math.max(0.1, +e.target.value || 0.3)); };
+  $('mkKind').onclick = e => { const b = e.target.closest('button'); if (b) { d.raised = b.dataset.v === 'raised'; renderMarks(); } };
+  $('mkRot').onclick = e => { const b = e.target.closest('button'); if (b) { d.rot = +b.dataset.v; renderMarks(); } };
+  $('mkIso').onclick = () => { d.text = `>${S.plastic}<`; renderMarks(); };
+  $('mkPlace').onclick = () => { if (!d.text.trim()) return; S.picking = 'mark'; $('pick').classList.add('on'); $('pick').classList.remove('pri'); $('pick').textContent = 'Cancel'; $('hint').textContent = 'Turn the view as usual, then tap the face where the text should go'; $('hint').hidden = false; if (S.show !== 'check') { S.show = 'check'; syncSegs(); draw(); } };
+  el.querySelectorAll('button[data-rm]').forEach(b => b.onclick = () => { S.marks.splice(+b.dataset.rm, 1); renderMarks(); schedule(1); });
+}
+renderMarks();
+// ---------- setup sheet: one printable page per mould ----------
+const PROC = { PP: [200, 250, 20, 50, ''], HDPE: [200, 260, 20, 60, ''], LDPE: [180, 240, 20, 40, ''], ABS: [220, 260, 40, 70, 'dry 2–4 h at 80 °C'], PS: [180, 240, 20, 50, ''], PA6: [240, 270, 60, 90, 'dry 4 h at 80 °C, it takes up water'], POM: [190, 220, 60, 90, 'do not overheat: gives off formaldehyde'], TPU: [190, 220, 20, 40, 'dry 2–3 h at 80 °C'], PLA: [180, 210, 20, 40, 'dry 4 h at 50 °C'], PETG: [220, 250, 20, 40, 'dry 4 h at 65 °C'] };
+function sheetHTML() {
+  const i = res.info, mach = C.MACHINES[S.mach], mat = C.MOULD_MATS[S.mat], esc = v => String(v ?? '').replace(/[<&>"]/g, c => ({ '<': '&lt;', '&': '&amp;', '>': '&gt;', '"': '&quot;' })[c]);
+  const vol = (i.partVol + i.feedVol) / 1000, g = vol * DENS[S.plastic], pr = PROC[S.plastic] || [0, 0, 0, 0, ''];
+  const shrink = shrinkNow(), shrinkSrc = 'shrink' in S.adv ? 'set by hand' : S.calib?.[calibKey()] != null ? 'from a test shot' : 'datasheet';
+  let img = ''; try { if (S.tab !== 'cnc') { renderer.render(scene, cam); img = renderer.domElement.toDataURL('image/png'); } } catch (e) { }
+  const sz = p => { const b = p.man.boundingBox(); return `${(b.max[0] - b.min[0]).toFixed(1)} × ${(b.max[1] - b.min[1]).toFixed(1)} × ${(b.max[2] - b.min[2]).toFixed(1)} mm`; };
+  const rows = (a) => a.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('');
+  const buy = [];
+  if (i.slots && i.slotBolt) buy.push([`${i.slots} × M5 × ${i.slotBolt.L} socket head cap screw (ISO 4762) + ${i.slots} × M5 hex nut (ISO 4032)`, 'clamp slots: head and nut sit inside the mould']);
+  if (i.bolts && i.boltThrough) buy.push([`${i.bolts} × M5 × ${i.boltThrough.L} bolt + nut + 2 washers`, 'through holes at the corners']);
+  if (S.mat === 'alu' && i.pins) buy.push([`${i.pins} × Ø6 dowel pin, ${Math.floor(2 * (i.dowel?.depth || 8) - 1)} mm or shorter`, 'alignment, half in each half']);
+  const pinRows = (i.pinTable || []).filter(r => r.kind !== 'tap'), taps = (i.pinTable || []).filter(r => r.kind === 'tap');
+  if (pinRows.length) { const by = {}; for (const r of pinRows) by[r.stock] = (by[r.stock] || 0) + 1; for (const [k, n] of Object.entries(by)) buy.push([`${n} × ${esc(k)} ejector pin (Meusburger E1710 or ISO 6751)`, 'cut to length, see the pin list']); }
+  if (taps.length) buy.push([`${taps.length} × M5 × 12 countersunk screw (ISO 10642)`, `strip screws: drill Ø4.2 × 10 and tap M5 by hand`]);
+  const strips = (res.pins || []).filter(c => c.kind === 'strip');
+  if (strips.length) { const by = {}; for (const c of strips) { const k = c.size.map(v => v.toFixed(0)).join(' × '); by[k] = (by[k] || 0) + 1; } for (const [k, n] of Object.entries(by)) buy.push([`${n} × strip ${k} mm`, 'steel or aluminium flat, or print it (STL in the app)']); }
+  const inserts = res.cores || [];
+  const warn = [...(i.warnings || [])]; if (res.walls && res.walls.thinPct >= 0.5) warn.push(`${res.walls.thinPct.toFixed(0)}% of the part is thinner than ${res.walls.thin.toFixed(1)} mm and may not fill.`); if (res.walls && res.walls.thickPct >= 0.5) warn.push(`${res.walls.thickPct.toFixed(0)}% of the part is thicker than ${res.walls.thick.toFixed(1)} mm and may sink.`);
+  if (res.fill && !res.fill.error && res.fill.unreached) warn.push('The fill preview shows areas the plastic may not reach.');
+  const gate = S.gateStyle === 'tunnel' && i.tunnel ? `Tunnel gate, Ø${S.mat === 'alu' ? '1.0' : '1.2'} mm tip: pull the runner off, nothing to trim` : res.eff.gateType === 'direct' ? 'Direct sprue onto the part' : `Edge gate ${res.eff.gateW} × ${res.eff.gateT} mm: trim after the shot`;
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Setup sheet ${esc(S.name)}</title><style>
+  @page{size:A4;margin:14mm}body{font:11pt/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#111;margin:0;padding:18px;background:#fff}
+  h1{font-size:18pt;margin:0 0 2px}h2{font-size:12pt;margin:16px 0 6px;border-bottom:1.5px solid #111;padding-bottom:2px}.sub{color:#555;margin:0 0 10px}
+  table{border-collapse:collapse;width:100%;font-size:10pt}td,th{border:1px solid #bbb;padding:4px 6px;vertical-align:top;text-align:left}th{background:#f1f1f1}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.box{border:1px solid #bbb;padding:8px;border-radius:4px}img{max-width:100%;border:1px solid #ddd}
+  ul{margin:4px 0 0 18px;padding:0}li{margin:2px 0}.warn{color:#a3220f}.chk li{list-style:'☐  '}@media print{.noprint{display:none}}</style></head><body>
+  <h1>Setup sheet: ${esc(S.name)}</h1><p class="sub">${esc(mach.name)} · ${esc(mat.name)} · ${S.mode === 'three' || res.three ? '3-part mould' : S.mode === 'stacked' || res.mode === 'stacked' ? 'sprue through the top' : 'sprue on the split line'}${i.cavities ? ` · ${i.cavities} cavities` : ''} · ${esc(S.plastic)} · ${new Date().toLocaleDateString()}</p>
+  <div class="grid"><div>${img ? `<img src="${img}" alt="Mould">` : ''}</div><div class="box"><table>
+  ${rows([['Mould block', `${Math.round(i.press.w)} × ${Math.round(i.press.d)} × ${Math.round(i.press.h)} mm (W × D × H under the nozzle)`], ['Shot', `${vol.toFixed(1)} cm³, about ${g.toFixed(0)} g ${esc(S.plastic)} (${Math.round(vol / mach.shot * 100)}% of ${mach.shot} cm³)`], ['Shrinkage', `${shrink.toFixed(2)}% (${shrinkSrc})`], ['Draft', S.draft === 'auto' ? `${mat.recDraft}° added` : S.draft === 'custom' ? `${S.draftDeg}° added` : 'as drawn'], ['Gate', gate], ['Nozzle seat', S.adv.seatD ?? mach.seatD ? `90° cone, Ø${S.adv.seatD ?? mach.seatD} mm` : 'flat']])}
+  </table></div></div>
+  <h2>Pieces to make</h2><table><tr><th>Piece</th><th>Size</th><th>How</th></tr>${rows(res.pieces.map(p => [esc(p.name), sz(p), S.mat === 'alu' ? 'CNC from aluminium (CNC tab)' : 'SLA, high-temp resin, parting face up']))}${inserts.length ? rows(inserts.map(c => [esc('Insert ' + c.name), '', S.mat === 'alu' ? 'CNC or turn from aluminium or steel' : 'SLA'])) : ''}</table>
+  ${buy.length ? `<h2>Hardware to get</h2><table><tr><th>What</th><th>For</th></tr>${rows(buy)}</table>` : ''}
+  ${pinRows.length ? `<h2>Pin list</h2><table><tr><th>Pin</th><th>Stock</th><th>Cut to (head to tip)</th><th>Tip</th></tr>${rows(pinRows.map(r => [r.n + (r.kind === 'eject' ? ' (ejector)' : ' (screw hole)'), esc(r.stock), r.cut + ' mm', esc(r.tip)]))}</table><p class="sub">Pin holes: ${S.mat === 'alu' ? 'ream through to size after machining for a sliding fit' : 'printed with clearance; ream if tight'}. Push the pins out through the strip holes with a punch.</p>` : ''}
+  <h2>Press settings (starting points)</h2><table><tr><th>Barrel</th><th>Mould</th><th>Notes</th></tr>${rows([[`${pr[0]}–${pr[1]} °C`, S.mat === 'alu' ? `${pr[2]}–${pr[3]} °C (warm it before the first shot)` : 'room temperature; let it cool between shots, keep under the resin heat limit', (pr[4] ? esc(pr[4]) + '. ' : '') + 'Start at the low end; go up 10 °C at a time if it short-shots']])}</table><p class="sub">General ranges for ${esc(S.plastic)}; your resin's datasheet wins.</p>
+  <h2>Before each shot</h2><ul class="chk">${inserts.length ? `<li>Put in ${inserts.length === 1 ? 'the insert' : `all ${inserts.length} inserts`}: ${esc(inserts.map(c => c.name).join(', '))}</li>` : ''}<li>Pins pushed back flush${pinRows.length ? ' (heads against the strips)' : ''}</li><li>Vents clean, split faces free of flash</li><li>Halves closed on the pins, clamp screws tight</li><li>Nozzle sits fully in the seat</li></ul>
+  ${warn.length ? `<h2 class="warn">Check these</h2><ul class="warn">${warn.map(w => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
+  <p class="sub" style="margin-top:16px">Made by the mould generator. Simplified checks: a guide, not a flow simulation.</p></body></html>`;
+}
+$('sheetBtn').onclick = () => { if (!res) return; const h = sheetHTML(); $('sheetFrame').srcdoc = h; $('sheetOv').hidden = false; $('sheetOv').dataset.html = ''; sheetHTML.last = h; };
+$('sheetClose').onclick = () => { $('sheetOv').hidden = true; };
+$('sheetPrint').onclick = () => { try { $('sheetFrame').contentWindow.focus(); $('sheetFrame').contentWindow.print(); } catch (e) { $('sheetNote').textContent = 'Printing is blocked here: download the sheet and print it from your browser.'; } };
+$('sheetDl').onclick = () => sheetHTML.last && save(new TextEncoder().encode(sheetHTML.last), (S.name || 'part').replace(/[^\w\- ]/g, '') + '_setup-sheet.html');
 function renderPins() {
   const el = $('pinMsg'), dl = $('dlPins');
   if (!res || res.three || !res.spots) { el.hidden = true; dl.innerHTML = ''; return; }

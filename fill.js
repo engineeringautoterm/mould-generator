@@ -166,3 +166,33 @@ export function simulate(M, part, chan, o) {
   };
   return { h, voxels: ids.length, sample, last: last >= 0 ? pos(last) : null, flowLen: L, tmin: isFinite(tmin) ? tmin : tref, tref, ratio, limit, thinPct: partV ? thinV / partV * 100 : 0, traps: clusters, weld, unreached: unreached / Math.max(1, partV) * 100 };
 }
+
+// wall thickness per triangle of a part mesh (voxel section field, same as the fill preview)
+export function wallThickness(M, part, mesh, o = {}) {
+  const bb = part.boundingBox(), W = bb.max[0] - bb.min[0], H = bb.max[1] - bb.min[1], Z = bb.max[2] - bb.min[2];
+  const h = Math.max(0.15, Math.cbrt(W * H * Z / (o.maxVox || 1.2e6)));
+  const g = { h, x0: bb.min[0] - h, y0: bb.min[1] - h, z0: bb.min[2] - h }; g.nx = Math.ceil(W / h) + 2; g.ny = Math.ceil(H / h) + 2; g.nz = Math.ceil(Z / h) + 2;
+  const { nx, ny, nz } = g, inP = rasterize(part, g), D = edt(inP, nx, ny, nz);
+  let maxD = 0; for (let i = 0; i < D.length; i++) if (inP[i] && D[i] > maxD) maxD = D[i];
+  const S = sectionField(D, inP, nx, ny, nz, Math.min(14, Math.ceil(maxD)));
+  const tAt = i => Math.max(h, 2 * (S[i] - 0.5) * h);
+  const { vert: v, tri: t } = mesh, n = t.length / 3, th = new Float32Array(n);
+  for (let f = 0; f < n; f++) {
+    const a = t[f * 3] * 3, b = t[f * 3 + 1] * 3, c = t[f * 3 + 2] * 3;
+    const ux = v[b] - v[a], uy = v[b + 1] - v[a + 1], uz = v[b + 2] - v[a + 2], wx = v[c] - v[a], wy = v[c + 1] - v[a + 1], wz = v[c + 2] - v[a + 2];
+    let qx = uy * wz - uz * wy, qy = uz * wx - ux * wz, qz = ux * wy - uy * wx; const l = Math.hypot(qx, qy, qz) || 1; qx /= l; qy /= l; qz /= l;
+    const cx = (v[a] + v[b] + v[c]) / 3, cy = (v[a + 1] + v[b + 1] + v[c + 1]) / 3, cz = (v[a + 2] + v[b + 2] + v[c + 2]) / 3;
+    let best = 0;
+    // step a little into the material and read the section thickness there
+    for (const d of [0.6, 1.2, 2]) { const i = Math.floor((cx - qx * d * h - g.x0) / h), j = Math.floor((cy - qy * d * h - g.y0) / h), k = Math.floor((cz - qz * d * h - g.z0) / h);
+      if (i < 0 || j < 0 || k < 0 || i >= nx || j >= ny || k >= nz) continue; const id = i + nx * (j + ny * k); if (inP[id]) { best = tAt(id); break; } }
+    th[f] = best;
+  }
+  const vals = Array.from(th).filter(x => x > 0).sort((p, q) => p - q), nominal = vals.length ? vals[vals.length >> 1] : 2;
+  const thin = Math.max(0.8, nominal * 0.55), thick = nominal * 1.7;
+  let aThin = 0, aThick = 0, aTot = 0;
+  for (let f = 0; f < n; f++) { const a = t[f * 3] * 3, b = t[f * 3 + 1] * 3, c = t[f * 3 + 2] * 3;
+    const ar = Math.hypot((v[b + 1] - v[a + 1]) * (v[c + 2] - v[a + 2]) - (v[b + 2] - v[a + 2]) * (v[c + 1] - v[a + 1]), (v[b + 2] - v[a + 2]) * (v[c] - v[a]) - (v[b] - v[a]) * (v[c + 2] - v[a + 2]), (v[b] - v[a]) * (v[c + 1] - v[a + 1]) - (v[b + 1] - v[a + 1]) * (v[c] - v[a])) / 2;
+    aTot += ar; if (th[f] > 0 && th[f] < thin) aThin += ar; else if (th[f] > thick) aThick += ar; }
+  return { th, nominal, thin, thick, thinPct: aThin / aTot * 100, thickPct: aThick / aTot * 100, max: vals[vals.length - 1] || 0, min: vals[0] || 0, h };
+}
