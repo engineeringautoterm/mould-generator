@@ -171,9 +171,11 @@ export function triData(mesh) {
 // Inside the part's outline the split follows the part itself: mould material with nothing of the part above it
 // belongs to the top half (A), with nothing below it to the bottom half (B). Outside the outline it is the flat
 // parting plane. That lets the top half reach down into an open casing as a core (like a real cavity/core pair).
-export function rayGrid(mesh, cell = 2) {
+export function rayGrid(mesh, cell) {
   const { vert: v, tri: t } = mesh; let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (let i = 0; i < v.length; i += 3) { x0 = Math.min(x0, v[i]); x1 = Math.max(x1, v[i]); y0 = Math.min(y0, v[i + 1]); y1 = Math.max(y1, v[i + 1]); }
+  // dense meshes (fine STEP tessellation) get smaller cells so each holds few triangles
+  if (!cell) cell = Math.max(0.4, Math.min(2, Math.sqrt((x1 - x0) * (y1 - y0) / Math.max(1, t.length / 3) * 12)));
   const nx = Math.max(1, Math.ceil((x1 - x0) / cell)), ny = Math.max(1, Math.ceil((y1 - y0) / cell)), bins = Array.from({ length: nx * ny }, () => []);
   for (let i = 0; i < t.length; i += 3) { const a = t[i] * 3, b = t[i + 1] * 3, c = t[i + 2] * 3;
     const i0 = Math.max(0, Math.floor((Math.min(v[a], v[b], v[c]) - x0) / cell)), i1 = Math.min(nx - 1, Math.floor((Math.max(v[a], v[b], v[c]) - x0) / cell));
@@ -206,7 +208,15 @@ function throughHoles(mesh, part, env) {
   const { vert: v, tri: t } = mesh, bb = part.boundingBox(), zs = []; for (let z = bb.min[2] + 0.05; z < bb.max[2] - 0.04; z += 0.25) zs.push(z);
   const sl = zs.map(z => { const cs = part.slice(z), q = cs.toPolygons(); cs.delete(); return q; });
   const outer = sl.flat().filter(q => sArea(q) > 0), obb = outer.map(q => { let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; for (const [x, y] of q) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); } return [x0, y0, x1, y1]; });
-  const filled = (x, y) => outer.some((q, k) => x >= obb[k][0] && x <= obb[k][2] && y >= obb[k][1] && y <= obb[k][3] && pip([x, y], q)), th = [], pts = [];
+  // inside any slice outline: rasterise all outlines once (0.05 mm rows, even-odd per outline) instead of a point-in-polygon test per face
+  const res = 0.05, gx0 = bb.min[0] - 1, gy0 = bb.min[1] - 1, GW = Math.ceil((bb.max[0] - bb.min[0] + 2) / res) + 1, GH = Math.ceil((bb.max[1] - bb.min[1] + 2) / res) + 1, occ = new Uint8Array(GW * GH);
+  for (const q of outer) { const rows = new Map();
+    for (let k = 0; k < q.length; k++) { const [ax, ay] = q[k], [bx, by] = q[(k + 1) % q.length]; if (ay === by) continue;
+      const r0 = Math.ceil((Math.min(ay, by) - gy0) / res - 0.5), r1 = Math.floor((Math.max(ay, by) - gy0) / res - 0.5);
+      for (let r = r0; r <= r1; r++) { const yy = gy0 + (r + 0.5) * res; if (yy < Math.min(ay, by) || yy >= Math.max(ay, by)) continue; const xx = ax + (yy - ay) / (by - ay) * (bx - ax); (rows.get(r) || rows.set(r, []).get(r)).push(xx); } }
+    for (const [r, xs] of rows) { if (r < 0 || r >= GH) continue; xs.sort((a, b) => a - b);
+      for (let k = 0; k + 1 < xs.length; k += 2) { const c0 = Math.max(0, Math.ceil((xs[k] - gx0) / res - 0.5)), c1 = Math.min(GW - 1, Math.floor((xs[k + 1] - gx0) / res - 0.5)); occ.fill(1, r * GW + c0, r * GW + c1 + 1); } } }
+  const filled = (x, y) => { const c = Math.floor((x - gx0) / res), r = Math.floor((y - gy0) / res); return c >= 0 && r >= 0 && c < GW && r < GH && occ[r * GW + c] === 1; }, th = [], pts = [];
   for (let i = 0; i < env.n; i++) { if (env.inSil[i]) continue; const a = t[i * 3] * 3, b = t[i * 3 + 1] * 3, c = t[i * 3 + 2] * 3;
     const ux = v[b] - v[a], uy = v[b + 1] - v[a + 1], uz = v[b + 2] - v[a + 2], wx = v[c] - v[a], wy = v[c + 1] - v[a + 1], wz = v[c + 2] - v[a + 2];
     let nx = uy * wz - uz * wy, ny = uz * wx - ux * wz; const l = Math.hypot(nx, ny, ux * wy - uy * wx) || 1;
@@ -214,10 +224,14 @@ function throughHoles(mesh, part, env) {
     if (filled(qx, qy)) { th.push(i); pts.push([qx, qy]); } }
   if (!th.length) return;
   // group the faces of each hole
-  const par = th.map((_, k) => k), find = k => { while (par[k] !== k) k = par[k] = par[par[k]]; return k; }, cell = 1.5, grid = new Map();
-  pts.forEach((p, k) => { const key = Math.floor(p[0] / cell) + ',' + Math.floor(p[1] / cell); (grid.get(key) || grid.set(key, []).get(key)).push(k); });
-  pts.forEach((p, k) => { const ci = Math.floor(p[0] / cell), cj = Math.floor(p[1] / cell); for (let a = -1; a <= 1; a++) for (let b2 = -1; b2 <= 1; b2++) for (const j of grid.get((ci + a) + ',' + (cj + b2)) || []) if (Math.hypot(pts[j][0] - p[0], pts[j][1] - p[1]) < cell) par[find(j)] = find(k); });
-  const groups = new Map(); th.forEach((i, k) => { const r = find(k); (groups.get(r) || groups.set(r, []).get(r)).push(k); });
+  // join faces into holes (points closer than 1.5 mm belong together); dense STEP meshes put thousands of faces in one hole,
+  // so link one sample point per 0.2 mm cell and let every face follow its cell's sample
+  const rc = 0.2, repOf = new Map(), reps = [], repK = new Int32Array(pts.length);
+  pts.forEach((p, k) => { const key = Math.floor(p[0] / rc) * 1000003 + Math.floor(p[1] / rc); let r = repOf.get(key); if (r === undefined) { r = reps.length; repOf.set(key, r); reps.push(p); } repK[k] = r; });
+  const par = reps.map((_, k) => k), find = k => { while (par[k] !== k) k = par[k] = par[par[k]]; return k; }, cell = 1.5, grid = new Map(), gc = cell + rc * 1.42;
+  reps.forEach((p, k) => { const key = Math.floor(p[0] / gc) + ',' + Math.floor(p[1] / gc); (grid.get(key) || grid.set(key, []).get(key)).push(k); });
+  reps.forEach((p, k) => { const ci = Math.floor(p[0] / gc), cj = Math.floor(p[1] / gc); for (let a = -1; a <= 1; a++) for (let b2 = -1; b2 <= 1; b2++) for (const j of grid.get((ci + a) + ',' + (cj + b2)) || []) if (j > k && Math.hypot(reps[j][0] - p[0], reps[j][1] - p[1]) < cell + rc * 1.42) par[find(j)] = find(k); });
+  const groups = new Map(); th.forEach((i, k) => { const r = find(repK[k]); (groups.get(r) || groups.set(r, []).get(r)).push(k); });
   env.thSide = new Int8Array(env.n);
   for (const ks of groups.values()) {
     let cx = 0, cy = 0; for (const k of ks) { cx += pts[k][0]; cy += pts[k][1]; } cx /= ks.length; cy /= ks.length;
@@ -225,7 +239,9 @@ function throughHoles(mesh, part, env) {
     let zw = null, amin = Infinity; lv.forEach((L, n) => { if (L && L.a < amin - 1e-6) { amin = L.a; zw = zs[n]; } });
     if (zw === null) continue;
     const wz = lv.map((L, n) => L && L.a <= amin * 1.01 ? zs[n] : null).filter(z => z !== null); zw = wz[Math.floor((wz.length - 1) / 2)];
-    env.holes.push({ c: [cx, cy], zw, levels: zs.map((z, n) => lv[n] ? { z, q: lv[n].q } : null).filter(Boolean) });
+    // one big opening reached from many face groups is still one hole: keep a single entry per outline and shut-off level
+    const nz = zs.indexOf(zw), qw = lv[nz]?.q, dup = env.holes.find(h => h.zw === zw && h.qw === qw);
+    if (!dup) env.holes.push({ c: [cx, cy], zw, qw, levels: zs.map((z, n) => lv[n] ? { z, q: lv[n].q } : null).filter(Boolean) });
     for (const k of ks) env.thSide[th[k]] = env.qz[th[k]] >= zw ? 1 : -1;
   }
 }
@@ -970,15 +986,45 @@ export function cornerStop(M, arm = 70, w = 16, h = 8) {
 // regions that cross the parting plane: X = mould material below zp that the top half forms, Y = above zp formed by the bottom half
 export function splitRegions(M, part, mesh, zp, K = m => m) {
   const { Manifold, CrossSection } = M, env = envelope(mesh, part), { vert: v, tri: t } = mesh, s3 = Math.sin(3 * D2R), xs = [], ys = [];
+  const selX = [], selY = [];
   for (let i = 0; i < env.n; i++) {
     if (!env.inSil[i]) continue;
-    const a = t[i * 3] * 3, b = t[i * 3 + 1] * 3, c = t[i * 3 + 2] * 3, P = [[v[a], v[a + 1], v[a + 2]], [v[b], v[b + 1], v[b + 2]], [v[c], v[c + 1], v[c + 2]]];
-    const ux = P[1][0] - P[0][0], uy = P[1][1] - P[0][1], wx = P[2][0] - P[0][0], wy = P[2][1] - P[0][1], nzA = ux * wy - uy * wx; // 2x projected area, signed
+    const a = t[i * 3] * 3, b = t[i * 3 + 1] * 3, c = t[i * 3 + 2] * 3;
+    const nzA = (v[b] - v[a]) * (v[c + 1] - v[a + 1]) - (v[b + 1] - v[a + 1]) * (v[c] - v[a]); // 2x projected area, signed
     if (Math.abs(nzA) < 1e-6) continue;
-    const zc = (P[0][2] + P[1][2] + P[2][2]) / 3;
-    if (nzA > 0 && !env.up[i] && zc < zp - 1e-4) xs.push(Manifold.hull([...P, ...P.map(q => [q[0], q[1], zp + 0.01])]));
-    else if (nzA < 0 && !env.down[i] && zc > zp + 1e-4) ys.push(Manifold.hull([...P, ...P.map(q => [q[0], q[1], zp - 0.01])]));
+    const zc = (v[a + 2] + v[b + 2] + v[c + 2]) / 3;
+    if (nzA > 0 && !env.up[i] && zc < zp - 1e-4) selX.push(i);
+    else if (nzA < 0 && !env.down[i] && zc > zp + 1e-4) selY.push(i);
   }
+  // the region between each such face and the parting plane: one closed solid per connected patch of faces
+  // (the patch, its copy on the plane, side walls along the patch edge) instead of a hull per triangle, which
+  // made dense STEP meshes take minutes
+  const hullOf = (i, zc) => { const P = [0, 1, 2].map(k => { const a = t[i * 3 + k] * 3; return [v[a], v[a + 1], v[a + 2]]; }); return Manifold.hull([...P, ...P.map(q => [q[0], q[1], zc])]); };
+  const patches = (sel0, zc, below, out) => {
+    // faces that cross the plane keep a hull each (the patch solid needs every face on its own side)
+    const sel = []; for (const i of sel0) { let cross = false; for (let k = 0; k < 3; k++) { const z = v[t[i * 3 + k] * 3 + 2]; if (below ? z > zc - 1e-4 : z < zc + 1e-4) cross = true; } if (cross) out.push(hullOf(i, zc)); else sel.push(i); }
+    if (!sel.length) return;
+    const inSel = new Map(sel.map((i, k) => [i, k])), edgeOwner = new Map(), par = sel.map((_, k) => k), find = k => { while (par[k] !== k) k = par[k] = par[par[k]]; return k; };
+    const ek = (p, q) => p < q ? p * 4294967296 + q : q * 4294967296 + p;
+    sel.forEach((i, k) => { for (let e = 0; e < 3; e++) { const p = t[i * 3 + e], q = t[i * 3 + (e + 1) % 3], key = ek(p, q), o2 = edgeOwner.get(key); if (o2 === undefined) edgeOwner.set(key, k); else par[find(o2)] = find(k); } });
+    const comps = new Map(); sel.forEach((i, k) => { const r = find(k); (comps.get(r) || comps.set(r, []).get(r)).push(i); });
+    for (const tris of comps.values()) {
+      const vid = new Map(), V = [], T = [], idx = p => { let j = vid.get(p); if (j === undefined) { j = V.length / 3; vid.set(p, j); const z = v[p * 3 + 2]; V.push(v[p * 3], v[p * 3 + 1], z); } return j; };
+      for (const i of tris) idx(t[i * 3]), idx(t[i * 3 + 1]), idx(t[i * 3 + 2]);
+      const nb = V.length / 3; for (let j = 0; j < nb; j++) V.push(V[j * 3], V[j * 3 + 1], zc);
+      const ecount = new Map(); for (const i of tris) for (let e = 0; e < 3; e++) { const key = ek(t[i * 3 + e], t[i * 3 + (e + 1) % 3]); ecount.set(key, (ecount.get(key) || 0) + 1); }
+      for (const i of tris) {
+        const [p, q, r] = [t[i * 3], t[i * 3 + 1], t[i * 3 + 2]].map(idx);
+        T.push(p, r, q, p + nb, q + nb, r + nb); // the face turned inside out, and its copy on the plane
+        for (const [u, w] of [[p, q], [q, r], [r, p]]) { const gu = t[i * 3 + [p, q, r].indexOf(u)], gw = t[i * 3 + [p, q, r].indexOf(w)]; if (ecount.get(ek(gu, gw)) === 1) T.push(u, w, w + nb, u, w + nb, u + nb); }
+      }
+      let m = null;
+      try { m = new Manifold(new M.Mesh({ numProp: 3, vertProperties: new Float32Array(V), triVerts: new Uint32Array(T) })); if (m.status && m.status() !== 'NoError' && m.status().value !== 0) { m.delete(); m = null; } } catch (e) { m = null; }
+      if (m && !(m.volume() > 0)) { m.delete(); m = null; }
+      if (m) out.push(m); else for (const i of tris) out.push(hullOf(i, zc)); // odd patch: fall back to one hull per face
+    }
+  };
+  patches(selX, zp + 0.01, true, xs); patches(selY, zp - 0.01, false, ys);
   const holeCol = (h, z0, z1) => { const L = h.levels.filter(l => l.z >= z0 - 0.13 && l.z <= z1 + 0.13); if (!L.length) return null;
     const cs = CrossSection.union(L.map(l => new CrossSection([sArea(l.q) < 0 ? l.q.slice().reverse() : l.q]))); if (cs.isEmpty()) return null; const m = cs.extrude(z1 - z0).translate([0, 0, z0]); cs.delete(); return m; };
   for (const h of env.holes) {
