@@ -92,7 +92,7 @@ summary{cursor:pointer;color:var(--acc);font-size:14px;padding:4px 0}
 
     <section class="step"><h2><i>1</i>Part</h2>
       <label class="drop" id="drop" for="file"><b>Drop an STL, 3MF or STEP file</b> (or a saved project) or tap to choose<br><span id="pname" class="meta">Showing sample part: cap with boss and tab</span></label>
-      <input type="file" id="file" accept=".stl,.step,.stp,.3mf,.json" hidden>
+      <input type="file" id="file" hidden>
       <div class="row" style="margin-top:8px">
         <select id="units" style="width:auto"><option value="1">mm</option><option value="10">cm</option><option value="25.4">inch</option></select>
         <button class="btn" id="orAuto">Auto orient</button>
@@ -184,7 +184,7 @@ summary{cursor:pointer;color:var(--acc);font-size:14px;padding:4px 0}
         <p class="meta" id="cSplitMeta">GRBL 1.1 has no tool changer: the program stops the spindle, lifts, moves to a clear spot on the top face and pauses (M0). Change the bit, zero Z, then press resume. X and Y stay put: don't home during the pause.</p>
       </section>
       <section class="step"><h2><i>4</i>G-code</h2>
-        <div class="dl"><button class="btn pri" id="cMake">Make G-code</button><button class="btn" id="cSave" disabled>Download .nc</button><label class="btn" for="cLoad" style="text-align:center">Open an .nc file in the viewer</label><input type="file" id="cLoad" accept=".nc,.gcode,.ngc,.tap,.txt" hidden></div>
+        <div class="dl"><button class="btn pri" id="cMake">Make G-code</button><button class="btn" id="cSave" disabled>Download .nc</button><label class="btn" for="cLoad" style="text-align:center">Open an .nc file in the viewer</label><input type="file" id="cLoad" hidden></div>
         <div class="dl" id="cFiles" hidden></div>
         <div id="cMsg" class="msg">Pick a mould piece and press Make G-code.</div>
       </section>
@@ -318,6 +318,8 @@ async function loadFile(f) {
   $('busy').hidden = false; $('busy').textContent = 'Reading ' + f.name + '…';
   try {
     if (/\.json$/i.test(f.name)) { await openProject(JSON.parse(await f.text())); return; }
+    // no accept filter on the picker (iOS greys out STEP/STL when the list has a type it knows), so check here
+    if (!/\.(stl|step|stp|3mf|json)$/i.test(f.name)) throw new Error(`${f.name} is not a part file: open an STL, STEP, 3MF or a saved .mould.json project.`);
     const isStep = /\.(step|stp)$/i.test(f.name), is3mf = /\.3mf$/i.test(f.name), buf = await f.arrayBuffer();
     const mesh = isStep ? await readStep(buf) : is3mf ? await C.parse3MF(buf) : C.parseSTL(buf);
     let man, fixed = '';
