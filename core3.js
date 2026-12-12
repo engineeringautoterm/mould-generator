@@ -137,7 +137,7 @@ export function buildMould3(M, part, mesh, o) {
     const pk = K(Manifold.union([K(K(off.extrude(hz - c.top + 1.02)).translate([0, 0, c.top - 1])), ih.pocket]));
     let fin = K(K(solidR.rotate(inv)).subtract(part)); for (const q of coreSolids) fin = K(fin.subtract(q));
     coreSolids.push(fin); corePockets.push(K(solidR.rotate(inv)), K(pk.rotate(inv)));
-    coreOut.push({ name: c.name, d: c.d, rot: c.rot, mesh: C.meshOf(fin), vol: fin.volume(), hs: c.hs });
+    coreOut.push({ name: c.name, d: c.d, rot: c.rot, mesh: C.meshFaces(fin), vol: fin.volume(), hs: c.hs });
     const ko = K(K(K(K(cs.offset(0.8, 'Round')).extrude(tf + grip - c.zIn + 0.8)).translate([0, 0, c.zIn - 0.8])).rotate(inv));
     if (K(chan.intersect(ko)).volume() > 0.01) info.warnings.push(`The sprue runs into insert ${c.name}; move it along the split line.`);
   }

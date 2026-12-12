@@ -136,6 +136,7 @@ summary{cursor:pointer;color:var(--acc);font-size:14px;padding:4px 0}
         <button class="btn" id="dlP">Moulded part STL (with draft and shrinkage)</button>
         <button class="btn" id="projSave">Save project (part and all settings)</button>
         <button class="btn" id="sheetBtn">Setup sheet (print or save as PDF)</button>
+        <button class="btn" id="drawBtn">Drawings with dimensions (A3, print or PDF)</button>
       </div>
       <p class="meta" id="dlStatus">Halves are exported parting face up, in mm.</p>
       <details><summary>More settings</summary>
@@ -232,6 +233,7 @@ summary{cursor:pointer;color:var(--acc);font-size:14px;padding:4px 0}
 import Module from './manifold.js';
 import * as C from './core.js';
 import * as F from './fill.js';
+import * as D from './drawings.js';
 import * as T from './core3.js';
 import * as CAM from './cam.js';
 const $ = id => document.getElementById(id);
@@ -741,10 +743,57 @@ function sheetHTML() {
   ${warn.length ? `<h2 class="warn">Check these</h2><ul class="warn">${warn.map(w => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
   <p class="sub" style="margin-top:16px">Made by the mould generator. Simplified checks: a guide, not a flow simulation.</p></body></html>`;
 }
-$('sheetBtn').onclick = () => { if (!res) return; const h = sheetHTML(); $('sheetFrame').srcdoc = h; $('sheetOv').hidden = false; $('sheetOv').dataset.html = ''; sheetHTML.last = h; };
+$('sheetBtn').onclick = () => { if (!res) return; const h = sheetHTML(); $('sheetFrame').srcdoc = h; $('sheetOv').hidden = false; $('sheetNote').textContent = ''; docLast = { html: h, name: (S.name || 'part').replace(/[^\w\- ]/g, '') + '_setup-sheet.html' }; };
 $('sheetClose').onclick = () => { $('sheetOv').hidden = true; };
 $('sheetPrint').onclick = () => { try { $('sheetFrame').contentWindow.focus(); $('sheetFrame').contentWindow.print(); } catch (e) { $('sheetNote').textContent = 'Printing is blocked here: download the sheet and print it from your browser.'; } };
-$('sheetDl').onclick = () => sheetHTML.last && save(new TextEncoder().encode(sheetHTML.last), (S.name || 'part').replace(/[^\w\- ]/g, '') + '_setup-sheet.html');
+$('sheetDl').onclick = () => docLast && save(new TextEncoder().encode(docLast.html), docLast.name);
+// ---------- drawing set: assembly + one sheet per piece ----------
+let docLast = null;
+const mapMesh = (m, fn) => { const v = new Float32Array(m.vert.length); for (let i = 0; i < v.length; i += 3) { const q = fn([m.vert[i], m.vert[i + 1], m.vert[i + 2]]); v[i] = q[0]; v[i + 1] = q[1]; v[i + 2] = q[2]; } return { vert: v, tri: m.tri, face: m.face }; };
+function drawingSet() {
+  const i = res.info, today = new Date().toISOString().slice(0, 10), base = (S.name || 'part').replace(/[^\w\- ]/g, '').slice(0, 24) || 'mould', alu = S.mat === 'alu';
+  const matName = alu ? 'Aluminium EN AW-6082 or 7075' : 'SLA high-temperature resin', items = [];
+  const notesHalf = [`Cavity, ${res.three ? 'core' : 'core, runner'} and vents: ${alu ? 'machine from the 3D model (CNC tab)' : 'print from the 3D model'}; they are not dimensioned here.`, 'Split faces flat within 0.02 mm; break other sharp edges 0.3 × 45°.', ...(alu ? ['Ream dowel and pin holes to H7 after machining.'] : ['Holes are printed with clearance; ream if tight.'])];
+  for (const p of res.pieces) {
+    let mesh = C.meshFaces(p.man), feats = [];
+    if (!res.three) {
+      if (p.key === 'A') { mesh = mapMesh(mesh, q => [q[0], -q[1], -q[2]]); feats = (i.features || []).filter(f => f.piece === 'A').map(f => ({ ...f, y: -f.y, dir: f.dir ? [f.dir[0], -f.dir[1]] : f.dir })); }
+      else feats = (i.features || []).filter(f => f.piece === 'B');
+    } else if (p.print) { const r = p.print.map(v => -v); mesh = mapMesh(mesh, q => C.rotPoint(r, q)); } // split face up (print orientation puts it down)
+    items.push({ kind: 'piece', title: p.name, mesh, features: feats, notes: notesHalf, material: matName });
+  }
+  const strips = (res.pins || []).filter(c => c.kind === 'strip'), pins = (res.pins || []).filter(c => c.kind === 'pin');
+  strips.forEach((c, k) => { const fr = c.frame, fm = c.faces || { vert: c.mesh.vert, tri: c.mesh.tri };
+    const mesh = mapMesh(fm, q => fr.axis === 'y' ? [q[1] - (fr.c0[1] - fr.Ls / 2), (fr.c0[0] + fr.W / 2) - q[0], q[2] - fr.z0] : [q[0] - (fr.c0[0] - fr.Ls / 2), q[1] - (fr.c0[1] - fr.W / 2), q[2] - fr.z0]);
+    items.push({ kind: 'piece', title: c.name, holesTitle: 'Holes (0,0 at the lower left corner)', mesh, features: c.features || [], notes: [`From ${fr.T} mm steel or aluminium flat, corners R3; or print it.`, 'Countersinks on the outer face; it sits flush in its pocket on the back of the half.'], material: 'Steel S235 / aluminium flat' }); });
+  const groups = new Map(); for (const pn of pins) { const m = pn.meta, k = `${m.stock}|${m.L.toFixed(2)}|${m.kind}|${(m.dTip || 0).toFixed(2)}`; const g = groups.get(k); if (g) g.qty++; else groups.set(k, { ...pn, qty: 1, title: `${m.kind === 'screw' ? 'Screw-hole pin' : 'Ejector pin'} Ø${m.D}` }); }
+  for (const g of groups.values()) items.push({ kind: 'pin', pin: g, material: 'E1710 headed ejector pin, hardened' });
+  (res.cores || []).forEach(c => items.push({ kind: 'piece', title: `Insert ${coreLabel(c.name)}`, mesh: c.mesh, features: [], notes: ['Loose insert: put it in before every shot, pull it out after.', 'Shank fills the bore; the square head keys into its pocket across both halves.'], material: alu ? 'Aluminium or tool steel' : 'SLA high-temperature resin' }));
+  const N = items.length + 1, no = k => `${base}-${String(k).padStart(2, '0')}`, pages = [];
+  // assembly + parts list
+  const bom = items.map((it, k) => [it.kind === 'pin' ? it.pin.qty : 1, it.kind === 'pin' ? `${it.pin.title}, ${it.pin.meta.stock} cut to ${it.pin.meta.L.toFixed(2)}` : it.title, no(k + 1)]);
+  if (i.slots && i.slotBolt) bom.push([i.slots, `M5 × ${i.slotBolt.L} socket head cap screw ISO 4762 + M5 nut ISO 4032`, 'clamp slots']);
+  if (i.bolts && i.boltThrough) bom.push([i.bolts, `M5 × ${i.boltThrough.L} bolt, nut, 2 washers`, 'corner holes']);
+  if (alu && i.pins) bom.push([i.pins, `Ø6 m6 dowel pin, ${Math.floor(2 * (i.dowel?.depth || 8) - 1)} mm or shorter`, 'alignment']);
+  const taps = (i.pinTable || []).filter(r => r.kind === 'tap').length; if (taps) bom.push([taps, 'M5 × 12 countersunk screw ISO 10642', 'strips']);
+  const asmNotes = [`${C.MACHINES[S.mach].name} · ${S.plastic} · shrinkage ${shrinkNow().toFixed(2)}% built in${i.cavities ? ` · ${i.cavities} cavities` : ''}.`, 'Sizes in the part drawings are for the mould (shrinkage included).'];
+  pages.push(D.assemblySheet(res.pieces.map(p => ({ mesh: C.meshFaces(p.man) })), bom, { title: `${no(0)} Assembly`, part: S.name, material: matName, sheet: `1 / ${N}`, date: today, notes: asmNotes }));
+  items.forEach((it, k) => { const opts = { title: `${no(k + 1)} ${it.kind === 'pin' ? it.pin.title : it.title}`, part: S.name, material: it.material, sheet: `${k + 2} / ${N}`, date: today };
+    pages.push(it.kind === 'pin' ? D.pinSheet(it.pin, opts) : D.pieceSheet(it, opts)); });
+  return pages;
+}
+$('drawBtn').onclick = () => {
+  if (!res) return; $('busy').hidden = false; $('busy').textContent = 'Drawing the views…';
+  setTimeout(() => {
+    try {
+      const pages = drawingSet();
+      const html = `<!doctype html><html><head><meta charset="utf-8"><title>Drawings ${S.name}</title><style>@page{size:A3 landscape;margin:0}body{margin:0;background:#8a8f98}.pg{width:420mm;height:297mm;margin:12px auto;background:#fff;box-shadow:0 2px 10px rgba(0,0,0,.25);page-break-after:always;break-after:page}.pg svg{display:block;width:420mm;height:297mm}@media print{body{background:#fff}.pg{margin:0;box-shadow:none}}</style></head><body>${pages.map(s => `<div class="pg">${s}</div>`).join('')}</body></html>`;
+      docLast = { html, name: (S.name || 'part').replace(/[^\w\- ]/g, '') + '_drawings.html' };
+      $('sheetFrame').srcdoc = html; $('sheetOv').hidden = false; $('sheetNote').textContent = `${pages.length} sheets, A3`;
+    } catch (e) { console.error(e); $('sheetNote').textContent = 'Could not make the drawings: ' + e.message; }
+    $('busy').hidden = true;
+  }, 30);
+};
 function renderPins() {
   const el = $('pinMsg'), dl = $('dlPins');
   if (!res || res.three || !res.spots) { el.hidden = true; dl.innerHTML = ''; return; }
