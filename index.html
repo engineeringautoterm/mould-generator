@@ -89,8 +89,8 @@ summary{cursor:pointer;color:var(--acc);font-size:14px;padding:4px 0}
     <div id="mouldPanel">
 
     <section class="step"><h2><i>1</i>Part</h2>
-      <label class="drop" id="drop" for="file"><b>Drop an STL or STEP file</b> or tap to choose<br><span id="pname" class="meta">Showing sample part: cap with boss and tab</span></label>
-      <input type="file" id="file" accept=".stl,.step,.stp" hidden>
+      <label class="drop" id="drop" for="file"><b>Drop an STL, 3MF or STEP file</b> or tap to choose<br><span id="pname" class="meta">Showing sample part: cap with boss and tab</span></label>
+      <input type="file" id="file" accept=".stl,.step,.stp,.3mf" hidden>
       <div class="row" style="margin-top:8px">
         <select id="units" style="width:auto"><option value="1">mm</option><option value="10">cm</option><option value="25.4">inch</option></select>
         <button class="btn" id="orAuto">Auto orient</button>
@@ -289,11 +289,21 @@ drop.addEventListener('drop', e => { const f = e.dataTransfer.files[0]; f && loa
 async function loadFile(f) {
   $('busy').hidden = false; $('busy').textContent = 'Reading ' + f.name + '…';
   try {
-    const isStep = /\.(step|stp)$/i.test(f.name), buf = await f.arrayBuffer();
-    const mesh = isStep ? await readStep(buf) : C.parseSTL(buf);
-    let man; try { man = C.toManifold(M, mesh); } catch (e) { throw new Error(isStep ? (mesh.emptyFaces ? `${mesh.emptyFaces} face${mesh.emptyFaces > 1 ? 's' : ''} in this STEP could not be meshed, so the solid is not closed. Re-export it from CAD as one solid, or as STL.` : 'This STEP is not one closed solid (several bodies, or open surfaces). Export a single solid body, or an STL.') : e.message); }
-    if (isStep) { S.units = 1; $('units').value = '1'; }
-    setBase(man, f.name.replace(/\.(stl|step|stp)$/i, '')); S.orient = C.autoOrient(M, scaled()); schedule(0);
+    const isStep = /\.(step|stp)$/i.test(f.name), is3mf = /\.3mf$/i.test(f.name), buf = await f.arrayBuffer();
+    const mesh = isStep ? await readStep(buf) : is3mf ? await C.parse3MF(buf) : C.parseSTL(buf);
+    let man, fixed = '';
+    try { man = C.toManifold(M, mesh); }
+    catch (e) {
+      if (isStep) throw new Error(mesh.emptyFaces ? `${mesh.emptyFaces} face${mesh.emptyFaces > 1 ? 's' : ''} in this STEP could not be meshed, so the solid is not closed. Re-export it from CAD as one solid, or as STL.` : 'This STEP is not one closed solid (several bodies, or open surfaces). Export a single solid body, or an STL.');
+      // scans and broken exports: close tiny gaps, then fix duplicate faces, mixed-up winding and open holes
+      $('busy').textContent = 'Repairing the mesh…'; await new Promise(r => setTimeout(r, 30));
+      const loose = C.reweld(mesh, 2e-5); let r = null;
+      try { man = C.toManifold(M, loose); fixed = 'closed tiny gaps'; } catch (e2) { r = C.repairMesh(loose); }
+      if (!man) { try { man = C.toManifold(M, r.mesh); } catch (e3) { throw new Error('This part has open edges or overlapping surfaces that could not be repaired automatically. Repair it in your scan software (fill holes, make watertight), or export it again.'); }
+        const bits = []; if (r.rep.holes) bits.push(`filled ${r.rep.holes} hole${r.rep.holes > 1 ? 's' : ''}`); if (r.rep.flipped) bits.push(`turned ${r.rep.flipped} inside-out face${r.rep.flipped > 1 ? 's' : ''}`); if (r.rep.dups) bits.push(`removed ${r.rep.dups} duplicate face${r.rep.dups > 1 ? 's' : ''}`); fixed = bits.join(', ') || 'closed gaps'; }
+    }
+    if (isStep || is3mf) { S.units = 1; $('units').value = '1'; }
+    setBase(man, f.name.replace(/\.(stl|step|stp|3mf)$/i, '')); if (fixed) $('pname').textContent += ` · repaired: ${fixed}. Check it before you trust the mould.`; S.orient = C.autoOrient(M, scaled()); schedule(0);
   }
   catch (e) { $('busy').hidden = false; $('busy').textContent = e.message; }
 }

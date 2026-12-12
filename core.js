@@ -46,6 +46,93 @@ export function weld(pos, rel = 1e-7) {
   const keep = []; for (let t = 0; t < tri.length; t += 3) { const a = tri[t], b = tri[t + 1], c = tri[t + 2]; if (a !== b && b !== c && a !== c) keep.push(a, b, c); }
   return { vert: new Float32Array(verts), tri: new Uint32Array(keep) };
 }
+// ---------- 3MF (zip with XML) ----------
+async function unzip(buf) {
+  const dv = new DataView(buf), u8 = new Uint8Array(buf), out = new Map();
+  let e = -1; for (let i = buf.byteLength - 22; i >= Math.max(0, buf.byteLength - 66000); i--) if (dv.getUint32(i, true) === 0x06054b50) { e = i; break; }
+  if (e < 0) throw new Error('This 3MF is not a valid zip file.');
+  const n = dv.getUint16(e + 10, true); let p = dv.getUint32(e + 16, true);
+  for (let k = 0; k < n; k++) {
+    if (dv.getUint32(p, true) !== 0x02014b50) break;
+    const method = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true), nl = dv.getUint16(p + 28, true), xl = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true), lo = dv.getUint32(p + 42, true);
+    const name = new TextDecoder().decode(u8.subarray(p + 46, p + 46 + nl)); p += 46 + nl + xl + cl;
+    if (!/\.model$/i.test(name)) continue;
+    const ds = lo + 30 + dv.getUint16(lo + 26, true) + dv.getUint16(lo + 28, true), data = u8.subarray(ds, ds + csize);
+    let bytes;
+    if (method === 0) bytes = data;
+    else if (method === 8) bytes = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+    else throw new Error('This 3MF uses a compression the app cannot read.');
+    out.set('/' + name.replace(/^\//, ''), new TextDecoder().decode(bytes));
+  }
+  return out;
+}
+const UNITS = { micron: 0.001, millimeter: 1, centimeter: 10, inch: 25.4, foot: 304.8, meter: 1000 };
+export async function parse3MF(buf) {
+  const files = await unzip(buf); if (!files.size) throw new Error('No 3D model found in this 3MF.');
+  const attr = (s, a) => { const m = new RegExp('(?:^|\\s)' + a + '="([^"]*)"').exec(s); return m ? m[1] : null; };
+  const mat = s => { if (!s) return null; const v = s.trim().split(/\s+/).map(Number); return v.length === 12 ? v : null; };
+  const mul = (a, b) => { if (!a) return b; if (!b) return a; // row vectors: p·a·b
+    const A = [[a[0], a[1], a[2]], [a[3], a[4], a[5]], [a[6], a[7], a[8]], [a[9], a[10], a[11]]], B = [[b[0], b[1], b[2]], [b[3], b[4], b[5]], [b[6], b[7], b[8]], [b[9], b[10], b[11]]], r = [];
+    for (let i = 0; i < 4; i++) for (let j = 0; j < 3; j++) r.push(A[i][0] * B[0][j] + A[i][1] * B[1][j] + A[i][2] * B[2][j] + (i === 3 ? B[3][j] : 0));
+    return r; };
+  const objs = new Map(); let unit = 1, root = '/3D/3dmodel.model';
+  for (const [path, xml] of files) {
+    const mh = /<model\b[^>]*>/.exec(xml); if (mh && attr(mh[0], 'unit') && path === root) unit = UNITS[attr(mh[0], 'unit')] ?? 1;
+    const re = /<object\b([^>]*)>([\s\S]*?)<\/object>/g; let m;
+    while ((m = re.exec(xml))) {
+      const id = attr(m[1], 'id'), body = m[2], o = { verts: null, tris: null, comps: [] };
+      const vs = /<vertices>([\s\S]*?)<\/vertices>/.exec(body);
+      if (vs) { const v = []; const r2 = /<vertex\b([^>]*)\/?>/g; let q; while ((q = r2.exec(vs[1]))) v.push(+attr(q[1], 'x'), +attr(q[1], 'y'), +attr(q[1], 'z')); o.verts = v;
+        const ts = /<triangles>([\s\S]*?)<\/triangles>/.exec(body), t = []; if (ts) { const r3 = /<triangle\b([^>]*)\/?>/g; while ((q = r3.exec(ts[1]))) t.push(+attr(q[1], 'v1'), +attr(q[1], 'v2'), +attr(q[1], 'v3')); } o.tris = t; }
+      const r4 = /<component\b([^>]*)\/?>/g; let c; while ((c = r4.exec(body))) o.comps.push({ id: attr(c[1], 'objectid'), path: attr(c[1], 'p:path') || path, tf: mat(attr(c[1], 'transform')) });
+      objs.set(path + '#' + id, o);
+    }
+  }
+  const pos = [];
+  const emit = (key, tf, depth = 0) => { const o = objs.get(key); if (!o || depth > 20) return;
+    if (o.verts) { const v = o.verts, P = i => { const x = v[i * 3], y = v[i * 3 + 1], z = v[i * 3 + 2]; return tf ? [x * tf[0] + y * tf[3] + z * tf[6] + tf[9], x * tf[1] + y * tf[4] + z * tf[7] + tf[10], x * tf[2] + y * tf[5] + z * tf[8] + tf[11]] : [x, y, z]; };
+      for (const i of o.tris) pos.push(...P(i)); }
+    for (const c of o.comps) emit(c.path + '#' + c.id, mul(c.tf, tf), depth + 1); };
+  const rx = files.get(root) || [...files.values()][0], items = /<build\b[^>]*>([\s\S]*?)<\/build>/.exec(rx);
+  if (items) { const r5 = /<item\b([^>]*)\/?>/g; let it; while ((it = r5.exec(items[1]))) emit((attr(it[1], 'p:path') || root) + '#' + attr(it[1], 'objectid'), mat(attr(it[1], 'transform'))); }
+  if (!pos.length) for (const k of objs.keys()) emit(k, null);
+  if (!pos.length) throw new Error('No triangles found in this 3MF.');
+  const f = new Float32Array(pos); if (unit !== 1) for (let i = 0; i < f.length; i++) f[i] *= unit;
+  return weld(f);
+}
+// ---------- repair for scans and broken exports: duplicate faces, mixed-up winding, open holes ----------
+export function repairMesh(mesh) {
+  const { vert: v } = mesh; let t = Array.from(mesh.tri); const n0 = t.length / 3, rep = { dups: 0, flipped: 0, holes: 0, holeTris: 0 };
+  // duplicate faces (same three corners)
+  const seen = new Set(), keep = [];
+  for (let i = 0; i < t.length; i += 3) { const k = [t[i], t[i + 1], t[i + 2]].sort((a, b) => a - b).join(','); if (seen.has(k)) { rep.dups++; continue; } seen.add(k); keep.push(t[i], t[i + 1], t[i + 2]); }
+  t = keep.slice();
+  // consistent winding: neighbours across an edge must run it the opposite way
+  const nT = t.length / 3, ekey = (a, b) => a < b ? a + ',' + b : b + ',' + a, edges = new Map();
+  for (let f = 0; f < nT; f++) for (let k = 0; k < 3; k++) { const a = t[f * 3 + k], b = t[f * 3 + (k + 1) % 3], key = ekey(a, b); (edges.get(key) || edges.set(key, []).get(key)).push(f); }
+  const dirOf = (f, a, b) => { for (let k = 0; k < 3; k++) if (t[f * 3 + k] === a && t[f * 3 + (k + 1) % 3] === b) return 1; return -1; };
+  const done = new Uint8Array(nT), flip = f => { const x = t[f * 3 + 1]; t[f * 3 + 1] = t[f * 3 + 2]; t[f * 3 + 2] = x; };
+  for (let s = 0; s < nT; s++) { if (done[s]) continue; done[s] = 1; const st = [s], comp = [s];
+    while (st.length) { const f = st.pop(); for (let k = 0; k < 3; k++) { const a = t[f * 3 + k], b = t[f * 3 + (k + 1) % 3], nb = edges.get(ekey(a, b)); if (nb.length !== 2) continue; const g = nb[0] === f ? nb[1] : nb[0]; if (done[g]) continue;
+      if (dirOf(g, a, b) === 1) { flip(g); rep.flipped++; } done[g] = 1; st.push(g); comp.push(g); } }
+    // each piece should enclose positive volume
+    let vol = 0; for (const f of comp) { const a = t[f * 3] * 3, b = t[f * 3 + 1] * 3, c = t[f * 3 + 2] * 3; vol += v[a] * (v[b + 1] * v[c + 2] - v[b + 2] * v[c + 1]) - v[a + 1] * (v[b] * v[c + 2] - v[b + 2] * v[c]) + v[a + 2] * (v[b] * v[c + 1] - v[b + 1] * v[c]); }
+    if (vol < 0) for (const f of comp) flip(f); }
+  // holes: edges used by one face only, chained into loops and closed with a fan to the loop centre
+  const half = new Map(); for (let f = 0; f < nT; f++) for (let k = 0; k < 3; k++) { const a = t[f * 3 + k], b = t[f * 3 + (k + 1) % 3]; half.set(a + '>' + b, 1); }
+  // boundary edges run opposite to their face edge; follow edges (not vertices) so holes touching at a corner still close
+  const out = new Map(); let nb = 0; for (const key of half.keys()) { const [a, b] = key.split('>').map(Number); if (!half.has(b + '>' + a)) { (out.get(b) || out.set(b, []).get(b)).push(a); nb++; } }
+  const verts = Array.from(v);
+  for (const s of [...out.keys()]) while ((out.get(s) || []).length) { const loop = [s]; let c = out.get(s).pop(), guard = 0;
+    while (c !== s && guard++ < 100000) { loop.push(c); const nx = out.get(c); if (!nx || !nx.length) { c = null; break; } c = nx.pop(); }
+    if (c !== s || loop.length < 3) continue;
+    let cx = 0, cy = 0, cz = 0; for (const i of loop) { cx += v[i * 3]; cy += v[i * 3 + 1]; cz += v[i * 3 + 2]; } const ci = verts.length / 3; verts.push(cx / loop.length, cy / loop.length, cz / loop.length);
+    for (let k = 0; k < loop.length; k++) { t.push(loop[k], loop[(k + 1) % loop.length], ci); rep.holeTris++; } rep.holes++; }
+  rep.flipped = 0; for (let f = 0; f < nT; f++) { const a = keep[f * 3], b = keep[f * 3 + 1], c = keep[f * 3 + 2], x = t[f * 3], y = t[f * 3 + 1], z = t[f * 3 + 2]; if (!((x === a && y === b) || (x === b && y === c) || (x === c && y === a))) rep.flipped++; }
+  rep.changed = rep.dups + rep.flipped + rep.holes > 0; rep.faces = n0;
+  return { mesh: { vert: new Float32Array(verts), tri: new Uint32Array(t) }, rep };
+}
+export function reweld(mesh, rel) { const { vert: v, tri: t } = mesh, pos = new Float32Array(t.length * 3); for (let i = 0; i < t.length; i++) { pos[i * 3] = v[t[i] * 3]; pos[i * 3 + 1] = v[t[i] * 3 + 1]; pos[i * 3 + 2] = v[t[i] * 3 + 2]; } return weld(pos, rel); }
 export function toManifold(M, mesh) {
   const m = new M.Mesh({ numProp: 3, vertProperties: mesh.vert, triVerts: mesh.tri });
   m.merge();
