@@ -735,9 +735,10 @@ function buildMould1(M, part, mesh, o) {
   // ---- clamping screw slots: U-slots open to the long sides, through both halves; bolt head and nut sit in pockets inside the block ----
   const slots = [];
   if (o.slots) {
-    const r5 = CLAMP_BOLT.r, rh = CLAMP_BOLT.headD / 2 + 0.5, inset = Math.min(7, m - rh - 2), bolt = pickClampBolt(Z1 - Z0);
-    if (inset < r5 + 1.5) info.warnings.push('Side wall too thin for clamping screw slots; increase it to 12 mm or more.');
-    else if (!bolt) info.warnings.push('Mould too thin for an M5 clamping bolt with nut.');
+    const bsz = o.clampSize && o.clampSize !== 'auto' ? +o.clampSize : autoClampSize(X1 - X0, Y1 - Y0), CB = CLAMP_BOLTS[bsz] || CLAMP_BOLT;
+    const r5 = CB.r, rh = CB.headD / 2 + 0.5, inset = Math.min(Math.max(7, rh + 2.5), m - rh - 2), bolt = pickClampBolt(Z1 - Z0, bsz), reachMax = CLAMP_REACH[bsz] || 35;
+    if (inset < r5 + 1.5) { info.slotsUneven = true; info.warnings.push(`Side wall too thin for M${bsz} clamping screw slots; increase it to ${Math.ceil(r5 + 1.5 + rh + 2)} mm or more.`); }
+    else if (!bolt) { info.slotsUneven = true; info.warnings.push(`Mould too thin for an M${bsz} clamping bolt with nut.`); }
     else {
       // long sides first; the short sides too when the long ones are crowded (pins, strips, sprue)
       const longX = (X1 - X0) >= (Y1 - Y0), faces = longX ? [[0, -1], [0, 1], [-1, 0], [1, 0]] : [[-1, 0], [1, 0], [0, -1], [0, 1]];
@@ -787,25 +788,25 @@ function buildMould1(M, part, mesh, o) {
       if (!best && cand.length >= 3) pick(3, 0, []);
       if (!best && cand.length) { const set = []; for (const c of cand) if (set.every(q => far(q, c))) set.push(c); best = { sc: -9, set: set.slice(0, 2) }; }
       const chosen = best ? best.set : [];
-      // long or crowded moulds: add slots (up to 6, or 8 on big blocks) where a stretch of the cavity edge is still far from any bolt
-      const reachOf = set => corners.concat([[ext[0], cy0], [ext[2], cy0], [cx0, ext[1]], [cx0, ext[3]]]).reduce((t, [x, y]) => t + Math.max(0, Math.min(...set.map(p => Math.hypot(p.x - x, p.y - y))) - 30), 0);
-      const maxSlots = Math.max(W, Dd) > 110 ? 8 : 6;
+      // long or crowded moulds: add slots (up to 6) where a stretch of the cavity edge is still far from any bolt
+      const reachOf = set => corners.concat([[ext[0], cy0], [ext[2], cy0], [cx0, ext[1]], [cx0, ext[3]]]).reduce((t, [x, y]) => t + Math.max(0, Math.min(...set.map(p => Math.hypot(p.x - x, p.y - y))) - reachMax + 5), 0);
+      const maxSlots = 6;
       while (chosen.length >= 3 && chosen.length < maxSlots) {
         const r0 = reachOf(chosen); if (r0 < 0.5) break;
         let add = null; for (const c of cand) if (!chosen.includes(c) && chosen.every(q => far(q, c))) { const r = reachOf([...chosen, c]); if (r < r0 - 4 && (!add || r < add.r)) add = { c, r }; }
         if (!add) break; chosen.push(add.c);
       }
       const pts8 = corners.concat([[ext[0], cy0], [ext[2], cy0], [cx0, ext[1]], [cx0, ext[3]]]), maxReach = chosen.length ? Math.max(...pts8.map(([x, y]) => Math.min(...chosen.map(p => Math.hypot(p.x - x, p.y - y))))) : Infinity;
-      if (!chosen.length || !(best.sc > 1) || maxReach > 35) info.slotsUneven = true;
-      if (chosen.length && best.sc > 1 && maxReach > 35) info.warnings.push(`One edge of the cavity is ${maxReach.toFixed(0)} mm from the nearest clamping bolt; it may open and flash there. A wider side wall makes room for more slots.`);
+      if (!chosen.length || !(best.sc > 1) || maxReach > reachMax) info.slotsUneven = true;
+      if (chosen.length && best.sc > 1 && maxReach > reachMax) info.warnings.push(`One edge of the cavity is ${maxReach.toFixed(0)} mm from the nearest M${bsz} clamping bolt; it may open and flash there. A wider side wall or a bigger bolt helps.`);
       if (chosen.length && !(best.sc > 1)) info.warnings.push('The clamping slots cannot surround the cavity evenly (sprue, pins or strips are in the way); the far side may open and flash. Make the side wall wider or clamp the mould in a vice as well.');
       for (const { x, y, fx, fy } of chosen) {
         (info.slotXY = info.slotXY || []).push([+x.toFixed(2), +y.toFixed(2), fx, fy]);
         // local slot opens toward +Y; turn it to face the side it opens to
         const yaw = fy > 0 ? 0 : fy < 0 ? 180 : fx > 0 ? -90 : 90;
         slots.push(K(K(clampSlot(M, Z1 - Z0, bolt, inset + 1).rotate([0, 0, yaw])).translate([x, y, Z0])));
-        F.push({ piece: 'A', face: 'back', type: 'slot', x, y, dir: [fx, fy], d: 2 * CLAMP_BOLT.r, cb: CLAMP_BOLT.headD + 4 * CLAMP_BOLT.clr, cbDepth: bolt.hd, note: `U-slot open to the side, head pocket Ø${(CLAMP_BOLT.headD + 4 * CLAMP_BOLT.clr).toFixed(1)} × ${bolt.hd.toFixed(1)} deep` });
-        F.push({ piece: 'B', face: 'back', type: 'slot', x, y, dir: [fx, fy], d: 2 * CLAMP_BOLT.r, nut: CLAMP_BOLT.nutAF + CLAMP_BOLT.clr, nutDepth: bolt.nd, note: `U-slot open to the side, nut pocket ${(CLAMP_BOLT.nutAF + CLAMP_BOLT.clr).toFixed(2)} wide × ${bolt.nd.toFixed(1)} deep` });
+        F.push({ piece: 'A', face: 'back', type: 'slot', x, y, dir: [fx, fy], d: 2 * CB.r, cb: CB.headD + 4 * CB.clr, cbDepth: bolt.hd, thread: 'M' + bsz, note: `U-slot open to the side, head pocket Ø${(CB.headD + 4 * CB.clr).toFixed(1)} × ${bolt.hd.toFixed(1)} deep` });
+        F.push({ piece: 'B', face: 'back', type: 'slot', x, y, dir: [fx, fy], d: 2 * CB.r, nut: CB.nutAF + CB.clr, nutDepth: bolt.nd, thread: 'M' + bsz, note: `U-slot open to the side, nut pocket ${(CB.nutAF + CB.clr).toFixed(2)} wide × ${bolt.nd.toFixed(1)} deep` });
       }
       if (!slots.length) { info.slotsUneven = true; info.warnings.push('No clear spot for clamping screw slots.'); }
       else info.slotBolt = bolt;
@@ -837,11 +838,14 @@ function buildMould1(M, part, mesh, o) {
 export function buildMould(M, part, mesh, o) {
   const r = buildMould1(M, part, mesh, o);
   if (!o.slots || o.autoWall === false || !r.info.slotsUneven) return r;
-  for (const add of [4, 8]) {
-    const r2 = buildMould1(M, part, mesh, { ...o, wall: o.wall + add });
+  const sz = r.info.slotBolt?.size, auto = !o.clampSize || o.clampSize === 'auto', smaller = auto && sz > 5 ? (sz === 8 ? 6 : 5) : null;
+  const tries = [{ add: 4 }, ...(smaller ? [{ add: 0, size: smaller }, { add: 4, size: smaller }] : []), { add: 8 }];
+  for (const t of tries) {
+    const r2 = buildMould1(M, part, mesh, { ...o, wall: o.wall + t.add, ...(t.size ? { clampSize: t.size } : {}) });
     if (!r2.info.slotsUneven) {
       for (const h of [r.A, r.B]) try { h.delete(); } catch (e) { }
-      r2.info.wallAdded = add; r2.info.warnings.unshift(`Side wall widened by ${add} mm (to ${o.wall + add} mm) so the clamping slots can surround the cavity and hold it shut.`);
+      if (t.add) { r2.info.wallAdded = t.add; r2.info.warnings.unshift(`Side wall widened by ${t.add} mm (to ${o.wall + t.add} mm) so the clamping slots can surround the cavity and hold it shut.`); }
+      if (t.size) r2.info.warnings.unshift(`M${t.size} clamping bolts instead of M${sz}: the bigger slots did not fit round the cavity.`);
       return r2;
     }
     for (const h of [r2.A, r2.B]) try { h.delete(); } catch (e) { }
@@ -926,16 +930,25 @@ export function findCores(M, part, names = ['+X', '−X', '+Y', '−Y']) {
 // outside. Closed, the lip traps the key, so injection pressure can't push the insert out and it can't turn.
 // ---- M5 clamping bolt slot: U-slot open to one side, socket-head pocket at the top, hex-nut pocket at the bottom ----
 // Built in a local frame: bolt axis along +Z from 0 to H, slot opening toward +Y (openLen past the centre).
-export const CLAMP_BOLT = { d: 5, r: 2.75, headD: 8.5, headH: 5, nutAF: 8, nutT: 4, clr: 0.25 };
+// socket head cap screw ISO 4762 + hex nut ISO 4032; tensile stress area As (mm²) sets the clamping force at the same torque class
+export const CLAMP_BOLTS = {
+  5: { size: 5, d: 5, r: 2.75, headD: 8.5, headH: 5, nutAF: 8, nutT: 4.7, clr: 0.25, As: 14.2 },
+  6: { size: 6, d: 6, r: 3.3, headD: 10, headH: 6, nutAF: 10, nutT: 5.2, clr: 0.25, As: 20.1 },
+  8: { size: 8, d: 8, r: 4.4, headD: 13, headH: 8, nutAF: 13, nutT: 6.8, clr: 0.3, As: 36.6 } };
+export const CLAMP_BOLT = CLAMP_BOLTS[5];
+// automatic size: small blocks M5, medium M6, large M8 (fewer, stronger bolts instead of many M5)
+export function autoClampSize(W, D) { const L = Math.max(W, D); return L <= 80 ? 5 : L <= 125 ? 6 : 8; }
+// how far a stretch of cavity edge may be from the nearest bolt before it is likely to lift and flash
+export const CLAMP_REACH = { 5: 35, 6: 42, 8: 52 };
 const BOLT_L = [12, 16, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 90, 100, 110, 120, 130, 140, 150];
-export function pickClampBolt(H) {
-  const b = CLAMP_BOLT, hd = b.headH + 0.5;
+export function pickClampBolt(H, size = 5) {
+  const b = CLAMP_BOLTS[size] || CLAMP_BOLT, hd = b.headH + 0.5;
   const L = BOLT_L.filter(l => l <= H - hd - 0.5 && H - hd - l + b.nutT + 0.5 <= Math.max(b.nutT + 1, H * 0.45)).pop();
   if (!L) return null;
-  return { L, hd, nd: H - hd - L + b.nutT + 0.5 };
+  return { L, hd, nd: H - hd - L + b.nutT + 0.5, size: b.size, b, name: `M${b.size} × ${L}` };
 }
 export function clampSlot(M, H, bolt, openLen) {
-  const { Manifold } = M, b = CLAMP_BOLT, r = b.r, rh = b.headD / 2 + b.clr * 2, w = b.nutAF + b.clr, cr = b.nutAF / Math.sqrt(3) + b.clr;
+  const { Manifold } = M, b = bolt.b || CLAMP_BOLT, r = b.r, rh = b.headD / 2 + b.clr * 2, w = b.nutAF + b.clr, cr = b.nutAF / Math.sqrt(3) + b.clr;
   const seg = (z0, z1, rad) => Manifold.union([Manifold.cylinder(z1 - z0, rad, rad, 40).translate([0, 0, z0]), Manifold.cube([2 * rad, openLen + 1, z1 - z0]).translate([-rad, 0, z0])]);
   return Manifold.union([
     seg(-1, H + 1, r),

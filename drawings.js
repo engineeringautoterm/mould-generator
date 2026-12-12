@@ -262,7 +262,7 @@ function slotDetail(l, H, insets, bolt) {
   const c = 2 * half + 22, top = Math.max(inset + (head ? W / 2 : back) + 6, H + 5);
   const insTxt = Math.max(...insets) - Math.min(...insets) > 0.05 ? `${f1(Math.min(...insets))}–${f1(Math.max(...insets))}` : f1(inset);
   return { span: 2, want: 3, caption: `Clamp slot ${ids(l)}: ${head ? 'bolt head side' : 'nut side'}`, ext: [-half - 10, -9, c + half + 24, top + 6],
-    note: `U-slot ${f2(f.d)} wide through both halves, open to the side face, centre ${insTxt} from the edge. ${head ? `Socket head cap screw M5 × ${bolt || '?'} ISO 4762 sits in the ${f2(W)} wide pocket, ${f1(dp)} deep from the back face.` : `M5 nut ISO 4032 sits in the ${f2(W)} wide pocket (flats to the sides), ${f1(dp)} deep from the back face.`}`,
+    note: `U-slot ${f2(f.d)} wide through both halves, open to the side face, centre ${insTxt} from the edge. ${head ? `Socket head cap screw ${bolt || f.thread || 'M5'} ISO 4762 sits in the ${f2(W)} wide pocket, ${f1(dp)} deep from the back face.` : `${f.thread || 'M5'} nut ISO 4032 sits in the ${f2(W)} wide pocket (flats to the sides), ${f1(dp)} deep from the back face.`}`,
     draw: (X, Y) => {
       let g = lbl(X, Y, -half - 8, top + 3.5, 'Plan from the back face') + lbl(X, Y, c - half, top + 3.5, 'Looking at the side face');
       g += poly([[-half, 0], [half, 0]], X, Y, 'edge', false) + poly([[-half, 0], [-half, inset + W / 2 + 5]], X, Y, 'ol', false) + poly([[half, 0], [half, inset + W / 2 + 5]], X, Y, 'ol', false);

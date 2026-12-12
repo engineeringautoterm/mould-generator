@@ -143,7 +143,8 @@ summary{cursor:pointer;color:var(--acc);font-size:14px;padding:4px 0}
       <details><summary>More settings</summary>
         <div id="advFields" style="margin-top:6px"></div>
         <label class="chk"><input type="checkbox" id="vents" checked>Vents on the parting face</label>
-        <label class="chk"><input type="checkbox" id="slots" checked>Clamping screw slots on the sides (M5 bolt + nut, sunk in)</label>
+        <label class="chk"><input type="checkbox" id="slots" checked>Clamping screw slots on the sides (bolt + nut, sunk in)</label>
+        <div class="seg" id="clampSize" style="margin:2px 0 6px 24px" title="Bigger bolts clamp harder, so fewer are needed"><button data-v="auto">Auto size</button><button data-v="5">M5</button><button data-v="6">M6</button><button data-v="8">M8</button></div>
         <label class="chk"><input type="checkbox" id="bolts">Bolt holes (M5)</label>
         <label class="chk"><input type="checkbox" id="pry" checked>Pry slots at two corners</label>
         <p class="meta" id="machNote"></p>
@@ -253,7 +254,7 @@ import * as CAM from './cam.js';
 const $ = id => document.getElementById(id);
 const DENS = { PP: .9, HDPE: .95, LDPE: .92, ABS: 1.05, PS: 1.05, PA6: 1.13, POM: 1.41, TPU: 1.2, PLA: 1.24, PETG: 1.27 };
 const S = { mach: 'mini', mat: 'sla', mode: null, plastic: 'PP', units: 1, orient: 0, draft: 'none', draftDeg: 1.5, show: 'mould',
-  over: {}, adv: {}, vents: true, slots: true, bolts: null, pry: true, picking: false, name: 'sample', coreOff: {}, ventAt: [], gateN: '1', pins: { on: null, ejectAuto: true, ejectAt: [] }, cav: '1', gateStyle: 'edge' };
+  over: {}, adv: {}, vents: true, slots: true, clampSize: 'auto', bolts: null, pry: true, picking: false, name: 'sample', coreOff: {}, ventAt: [], gateN: '1', pins: { on: null, ejectAuto: true, ejectAt: [] }, cav: '1', gateStyle: 'edge' };
 let M, base = null, res = null, part = null, partMesh = null, autoF = null, zpAuto = 0;
 
 // ---------- three ----------
@@ -285,7 +286,7 @@ function seg(id, key, cb) {
   el.addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; S[key] = b.dataset.v; set(); cb && cb(); });
   return set;
 }
-const segs = [seg('mach', 'mach', () => { S.over = {}; S.adv = {}; renderCalib(); schedule(1); }), seg('mat', 'mat', () => { S.adv = {}; renderCalib(); schedule(1); }), seg('mode', 'mode', () => { S.over = {}; S.ventAt = []; delete S.adv.zp; schedule(0); }), seg('gateStyle', 'gateStyle', () => schedule(3)), seg('cav', 'cav', () => { S.ventAt = []; S.ventLast = null; draw.fitted = false; schedule(3); }),
+const segs = [seg('mach', 'mach', () => { S.over = {}; S.adv = {}; renderCalib(); schedule(1); }), seg('mat', 'mat', () => { S.adv = {}; renderCalib(); schedule(1); }), seg('mode', 'mode', () => { S.over = {}; S.ventAt = []; delete S.adv.zp; schedule(0); }), seg('gateStyle', 'gateStyle', () => schedule(3)), seg('clampSize', 'clampSize', () => schedule(3)), seg('cav', 'cav', () => { S.ventAt = []; S.ventLast = null; draw.fitted = false; schedule(3); }),
   seg('draftMode', 'draft', () => { $('draftCustom').hidden = S.draft !== 'custom'; schedule(1); }), seg('show', 'show', () => draw()),
   seg('gateType', 'gate', () => { S.over.gateType = S.gate; schedule(3); }),
   seg('gateN', 'gateN', () => { S.over.gates = +S.gateN; S.ventAt = []; schedule(3); })];
@@ -376,7 +377,7 @@ function renderCalib() {
 }
 renderCalib();
 // ---------- projects: the part plus every setting, in one file ----------
-const PROJ_KEYS = ['drawInfo', 'mach', 'mat', 'mode', 'plastic', 'units', 'orient', 'orient3', 'draft', 'draftDeg', 'over', 'adv', 'vents', 'slots', 'bolts', 'pry', 'coreOff', 'ventAt', 'ventLast', 'ventLastGates', 'gateN', 'pins', 'cav', 'marks', 'gateStyle', 'calib'];
+const PROJ_KEYS = ['drawInfo', 'mach', 'mat', 'mode', 'plastic', 'units', 'orient', 'orient3', 'draft', 'draftDeg', 'over', 'adv', 'vents', 'slots', 'clampSize', 'bolts', 'pry', 'coreOff', 'ventAt', 'ventLast', 'ventLastGates', 'gateN', 'pins', 'cav', 'marks', 'gateStyle', 'calib'];
 function b64(u8) { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); }
 function unb64(t) { const bin = atob(t), b = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i); return b; }
 $('projSave').onclick = () => {
@@ -390,7 +391,7 @@ async function openProject(p) {
   const b = unb64(p.part), man = C.toManifold(M, C.parseSTL(b.buffer));
   setBase(man, p.name || 'project');
   for (const k of PROJ_KEYS) if (p.settings && k in p.settings) S[k] = p.settings[k];
-  S.pins = S.pins || { on: null, ejectAuto: true, ejectAt: [] };
+  S.pins = S.pins || { on: null, ejectAuto: true, ejectAt: [] }; S.clampSize = S.clampSize || 'auto';
   $('plastic').value = S.plastic; $('units').value = String(S.units); $('draftDeg').value = S.draftDeg; $('draftCustom').hidden = S.draft !== 'custom';
   for (const k of ['vents', 'pry', 'slots']) $(k).checked = !!S[k];
   syncSegs(); if (typeof renderCalib === 'function') renderCalib(); if (typeof renderMarks === 'function') renderMarks();
@@ -476,11 +477,11 @@ function rebuild() {
     if (res) res.pieces.forEach(p => { try { p.man.delete(); } catch (e) { } });
     const bolts = S.bolts ?? (S.mat === 'alu');
     if (three) {
-      res = T.buildMould3(M, part, partMesh, { xs: zp, directY: eff.directY, sprueD: eff.sprueD, mat: S.mat, wall: adv.wall, roof: adv.roof, vents: S.vents, ventD: adv.ventD, seat: adv.seatD > 0 ? 'cone' : 'flat', seatD: adv.seatD, seatAngle: adv.seatAngle, cores: coresF, fixed: fpF, coreHead: adv.coreHead, coreGrip: adv.coreGrip, coreClr: adv.coreClr, ventAt: S.ventAt, ventHoleD: adv.ventHoleD, slots: S.slots });
+      res = T.buildMould3(M, part, partMesh, { xs: zp, directY: eff.directY, sprueD: eff.sprueD, mat: S.mat, wall: adv.wall, roof: adv.roof, vents: S.vents, ventD: adv.ventD, seat: adv.seatD > 0 ? 'cone' : 'flat', seatD: adv.seatD, seatAngle: adv.seatAngle, cores: coresF, fixed: fpF, coreHead: adv.coreHead, coreGrip: adv.coreGrip, coreClr: adv.coreClr, ventAt: S.ventAt, ventHoleD: adv.ventHoleD, slots: S.slots, clampSize: S.clampSize });
       res.pieces.forEach(p => p.exp = () => T.stlPiece(M, p));
       res.fixed = fpF;
     } else {
-    res = C.buildMould(M, part, partMesh, { ...eff, zp, mode, mat: S.mat, wall: adv.wall, roof: adv.roof, vents: S.vents, ventD: adv.ventD, bolts, pry: S.pry, pinClear: mat.pinClear, seat: adv.seatD > 0 ? 'cone' : 'flat', seatD: adv.seatD, seatAngle: adv.seatAngle, cores: coresF, coreHead: adv.coreHead, coreGrip: adv.coreGrip, coreClr: adv.coreClr, ventAt: S.ventAt, ventHoleD: adv.ventHoleD, slots: S.slots , ventLast: S.ventLast, ventLastGates: S.ventLastGates, backPins, cavities: +S.cav, gateStyle: S.gateStyle });
+    res = C.buildMould(M, part, partMesh, { ...eff, zp, mode, mat: S.mat, wall: adv.wall, roof: adv.roof, vents: S.vents, ventD: adv.ventD, bolts, pry: S.pry, pinClear: mat.pinClear, seat: adv.seatD > 0 ? 'cone' : 'flat', seatD: adv.seatD, seatAngle: adv.seatAngle, cores: coresF, coreHead: adv.coreHead, coreGrip: adv.coreGrip, coreClr: adv.coreClr, ventAt: S.ventAt, ventHoleD: adv.ventHoleD, slots: S.slots, clampSize: S.clampSize, ventLast: S.ventLast, ventLastGates: S.ventLastGates, backPins, cavities: +S.cav, gateStyle: S.gateStyle });
     const rA = res.A, rB = res.B;
     res.pieces = [{ key: 'A', name: mode === 'vice' ? 'Half A' : 'Half A (nozzle side)', man: rA, out: [0, 0, 1], exp: () => C.stlBinary(C.meshOf(rA), true) }, { key: 'B', name: 'Half B', man: rB, out: [0, 0, -1], exp: () => C.stlBinary(C.meshOf(rB), false) }];
     }
@@ -520,7 +521,7 @@ function report(pre, post, tot, deg, draftFail, eff, mode, mach, mat) {
   $('shotBar').style.width = Math.min(100, frac * 100) + '%'; $('shotBar').style.background = frac > 1 ? css('--bad') : frac > 0.85 ? css('--warn') : '';
   $('shotMeta').textContent = `Part ${(i.partVol / 1000).toFixed(1)} + feed ${(i.feedVol / 1000).toFixed(1)} cm³ · about ${g.toFixed(0)} g ${S.plastic} · ${Math.round(frac * 100)}% of ${mach.shot} cm³`;
   const p = i.press; $('block').textContent = `${Math.round(p.w)} × ${Math.round(p.d)} × ${Math.round(p.h)}`;
-  $('blockMeta').textContent = `mm, W × D × H as it sits under the nozzle · ${mode === 'three' ? '3-part: base + 2 side halves' : mode === 'vice' ? 'sprue on split line' : 'sprue through top'}${i.cavities ? ` · ${i.cavities} cavities, balanced runner` : ''} · ${i.pins} ${mat.pins === 'dowel' ? 'Ø6 dowel holes' : 'printed pins'}${i.bolts ? ` · ${i.bolts} bolt holes` : ''}${i.cores ? ` · ${i.cores} inserts` : ''}${i.slots ? ` · ${i.slots} clamp slots (M5×${i.slotBolt.L} + nut)` : ''}`;
+  $('blockMeta').textContent = `mm, W × D × H as it sits under the nozzle · ${mode === 'three' ? '3-part: base + 2 side halves' : mode === 'vice' ? 'sprue on split line' : 'sprue through top'}${i.cavities ? ` · ${i.cavities} cavities, balanced runner` : ''} · ${i.pins} ${mat.pins === 'dowel' ? 'Ø6 dowel holes' : 'printed pins'}${i.bolts ? ` · ${i.bolts} bolt holes` : ''}${i.cores ? ` · ${i.cores} inserts` : ''}${i.slots ? ` · ${i.slots} clamp slots (M${i.slotBolt.size || 5}×${i.slotBolt.L} + nut)` : ''}`;
   const issues = mach.fit(p); if (frac > 1) issues.unshift(`Shot is over the ${mach.shot} cm³ the press can inject`);
   $('fit').textContent = issues.length ? 'No' : 'Yes'; $('fit').style.color = issues.length ? css('--bad') : css('--ok');
   $('fitMeta').textContent = issues.length ? issues.join('. ') : `${mach.name}: ${mach.note.split('.')[0]}.`;
@@ -727,7 +728,7 @@ function sheetHTML() {
   const sz = p => { const b = p.man.boundingBox(); return `${(b.max[0] - b.min[0]).toFixed(1)} × ${(b.max[1] - b.min[1]).toFixed(1)} × ${(b.max[2] - b.min[2]).toFixed(1)} mm`; };
   const rows = (a) => a.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('');
   const buy = [];
-  if (i.slots && i.slotBolt) buy.push([`${i.slots} × M5 × ${i.slotBolt.L} socket head cap screw (ISO 4762) + ${i.slots} × M5 hex nut (ISO 4032)`, 'clamp slots: head and nut sit inside the mould']);
+  if (i.slots && i.slotBolt) buy.push([`${i.slots} × M${i.slotBolt.size || 5} × ${i.slotBolt.L} socket head cap screw (ISO 4762) + ${i.slots} × M${i.slotBolt.size || 5} hex nut (ISO 4032)`, 'clamp slots: head and nut sit inside the mould']);
   if (i.bolts && i.boltThrough) buy.push([`${i.bolts} × M5 × ${i.boltThrough.L} bolt + nut + 2 washers`, 'through holes at the corners']);
   if (S.mat === 'alu' && i.pins) buy.push([`${i.pins} × Ø6 dowel pin, ${Math.floor(2 * (i.dowel?.depth || 8) - 1)} mm or shorter`, 'alignment, half in each half']);
   const pinRows = (i.pinTable || []).filter(r => r.kind !== 'tap'), taps = (i.pinTable || []).filter(r => r.kind === 'tap');
@@ -846,7 +847,7 @@ function drawingSet() {
   const no = k => `${base}-${String(k).padStart(2, '0')}`, pages = [], numOf = new Map();
   plan.forEach((pl, k) => { if (!numOf.has(pl.it)) numOf.set(pl.it, k + 1); });
   const bom = items.map(it => [it.kind === 'pin' ? it.pin.qty : 1, it.kind === 'pin' ? `${it.pin.title}, ${it.pin.meta.stock} cut to ${it.pin.meta.L.toFixed(2)}` : it.title, no(numOf.get(it))]);
-  if (i.slots && i.slotBolt) bom.push([i.slots, `M5 × ${i.slotBolt.L} socket head cap screw ISO 4762 + M5 nut ISO 4032`, 'clamp slots']);
+  if (i.slots && i.slotBolt) bom.push([i.slots, `M${i.slotBolt.size || 5} × ${i.slotBolt.L} socket head cap screw ISO 4762 + M${i.slotBolt.size || 5} nut ISO 4032`, 'clamp slots']);
   if (i.bolts && i.boltThrough) bom.push([i.bolts, `M5 × ${i.boltThrough.L} bolt, nut, 2 washers`, 'corner holes']);
   if (alu && i.pins) bom.push([i.pins, `Ø6 m6 dowel pin, ${Math.floor(2 * (i.dowel?.depth || 8) - 1)} mm or shorter`, 'alignment']);
   const taps = (i.pinTable || []).filter(r => r.kind === 'tap').length; if (taps) bom.push([taps, 'M5 × 12 countersunk screw ISO 10642', 'strips']);
@@ -854,7 +855,7 @@ function drawingSet() {
   const common = { part: di.name, company: di.company, drawnBy: di.drawnBy, checkedBy: di.checkedBy, tolerance: di.tolerance, date: today }, rev = di.rev ? ` rev ${di.rev}` : '';
   pages.push(D.assemblySheet(res.pieces.map(p => ({ mesh: C.meshFaces(p.man) })), bom, { ...common, title: `${no(0)}${rev} Assembly`, material: matName, sheet: '@@SHEET@@', notes: asmNotes, asm: { data: asmData, balloons: items.map((it, k) => ({ tag: it.tags[0], n: k + 1 })) } }));
   plan.forEach((pl, k) => { const it = pl.it, nm = it.kind === 'pin' ? it.pin.title : it.title, dno = no(numOf.get(it)) + (pl.detail ? '.1' : '');
-    const opts = { ...common, title: `${dno}${rev} ${nm}${pl.detail ? ' details' : ''}`, material: it.material, sheet: '@@SHEET@@', asm: { data: asmData, hi: it.tags }, alu, slotBolt: i.slotBolt?.L };
+    const opts = { ...common, title: `${dno}${rev} ${nm}${pl.detail ? ' details' : ''}`, material: it.material, sheet: '@@SHEET@@', asm: { data: asmData, hi: it.tags }, alu, slotBolt: i.slotBolt ? `M${i.slotBolt.size || 5} × ${i.slotBolt.L}` : null };
     if (it.kind === 'pin') pages.push(D.pinSheet(it.pin, opts));
     else if (pl.detail) pages.push(...D.detailSheets(it, opts));
     else { if (it.half && (it.features || []).length) it.detailRef = no(numOf.get(it)) + '.1'; pages.push(D.pieceSheet(it, opts)); } });

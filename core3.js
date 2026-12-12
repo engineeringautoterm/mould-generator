@@ -193,8 +193,9 @@ export function buildMould3(M, part, mesh, o) {
   // ---- clamping screw slots across both side halves (along the vice direction), open at front and back; head and nut pockets inside the block ----
   const slots = [];
   if (o.slots) {
-    const r5 = C.CLAMP_BOLT.r, rh = C.CLAMP_BOLT.headD / 2 + 0.5, inset = Math.min(7, m - rh - 2), zMid = (zb + railH + Z1) / 2, bolt = C.pickClampBolt(X1 - X0);
-    if (!bolt) info.warnings.push('Mould too narrow for an M5 clamping bolt with nut.');
+    const bsz = o.clampSize && o.clampSize !== 'auto' ? +o.clampSize : C.autoClampSize(Y1 - Y0, Z1 - Z0), CB = C.CLAMP_BOLTS[bsz] || C.CLAMP_BOLT;
+    const r5 = CB.r, rh = CB.headD / 2 + 0.5, inset = Math.min(Math.max(7, rh + 2.5), m - rh - 2), zMid = (zb + railH + Z1) / 2, bolt = C.pickClampBolt(X1 - X0, bsz);
+    if (!bolt) info.warnings.push(`Mould too narrow for an M${bsz} clamping bolt with nut.`);
     else if (inset >= r5 + 1.5) for (const fy of [-1, 1]) {
       const y = fy < 0 ? Y0 + inset : Y1 - inset;
       // pick a height clear of the pins across the split and the part
@@ -205,8 +206,8 @@ export function buildMould3(M, part, mesh, o) {
       if (fy < 0) s3 = K(s3.rotate([0, 0, 180]));
       slots.push(K(K(s3.rotate([0, 90, 0])).translate([X0, y, z])));
       // the nut pocket opens on the outer face of the left half, the bolt head pocket on the right half
-      F.push({ piece: 'right', face: 'back', type: 'slot', x: X1, y, z, dir: [0, fy], d: 2 * C.CLAMP_BOLT.r, cb: C.CLAMP_BOLT.headD + 4 * C.CLAMP_BOLT.clr, cbDepth: bolt.hd, note: 'U-slot open to the side, head pocket' });
-      F.push({ piece: 'left', face: 'back', type: 'slot', x: X0, y, z, dir: [0, fy], d: 2 * C.CLAMP_BOLT.r, nut: C.CLAMP_BOLT.nutAF + C.CLAMP_BOLT.clr, nutDepth: bolt.nd, note: 'U-slot open to the side, nut pocket' });
+      F.push({ piece: 'right', face: 'back', type: 'slot', x: X1, y, z, dir: [0, fy], d: 2 * CB.r, cb: CB.headD + 4 * CB.clr, cbDepth: bolt.hd, thread: 'M' + bsz, note: 'U-slot open to the side, head pocket' });
+      F.push({ piece: 'left', face: 'back', type: 'slot', x: X0, y, z, dir: [0, fy], d: 2 * CB.r, nut: CB.nutAF + CB.clr, nutDepth: bolt.nd, thread: 'M' + bsz, note: 'U-slot open to the side, nut pocket' });
     }
     if (!slots.length) info.warnings.push('No clear spot for clamping screw slots; increase the side wall.');
     else info.slotBolt = bolt;
