@@ -92,6 +92,7 @@ summary{cursor:pointer;color:var(--acc);font-size:14px;padding:4px 0}
 
     <section class="step"><h2><i>1</i>Part</h2>
       <label class="drop" id="drop" for="file"><b>Drop an STL, 3MF or STEP file</b> (or a saved project) or tap to choose<br><span id="pname" class="meta">Showing sample part: cap with boss and tab</span></label>
+      <div id="detailBar" class="meta" hidden style="margin:6px 0;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span id="detailTxt"></span><button class="btn" id="detailBtn" type="button"></button></div>
       <input type="file" id="file" hidden>
       <div class="row" style="margin-top:8px">
         <select id="units" style="width:auto"><option value="1">mm</option><option value="10">cm</option><option value="25.4">inch</option></select>
@@ -255,7 +256,7 @@ const $ = id => document.getElementById(id);
 const DENS = { PP: .9, HDPE: .95, LDPE: .92, ABS: 1.05, PS: 1.05, PA6: 1.13, POM: 1.41, TPU: 1.2, PLA: 1.24, PETG: 1.27 };
 const S = { mach: 'mini', mat: 'sla', mode: null, plastic: 'PP', units: 1, orient: 0, draft: 'none', draftDeg: 1.5, show: 'mould',
   over: {}, adv: {}, vents: true, slots: true, clampSize: 'auto', bolts: null, pry: true, picking: false, name: 'sample', coreOff: {}, ventAt: [], gateN: '1', pins: { on: null, ejectAuto: true, ejectAt: [] }, cav: '1', gateStyle: 'edge' };
-let M, base = null, res = null, part = null, partMesh = null, autoF = null, zpAuto = 0;
+let M, base = null, baseFull = null, res = null, part = null, partMesh = null, autoF = null, zpAuto = 0;
 
 // ---------- three ----------
 const view = $('view'), renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
@@ -334,6 +335,17 @@ async function loadFile(f) {
         const bits = []; if (r.rep.holes) bits.push(`filled ${r.rep.holes} hole${r.rep.holes > 1 ? 's' : ''}`); if (r.rep.flipped) bits.push(`turned ${r.rep.flipped} inside-out face${r.rep.flipped > 1 ? 's' : ''}`); if (r.rep.dups) bits.push(`removed ${r.rep.dups} duplicate face${r.rep.dups > 1 ? 's' : ''}`); fixed = bits.join(', ') || 'closed gaps'; }
     }
     if (isStep || is3mf) { S.units = 1; $('units').value = '1'; }
+    // dense STEP: also mesh it coarser (about 0.1–0.2 mm) for a fast preview while settings are changed
+    let prev = null;
+    if (isStep && man.numTri() > 40000) {
+      for (const [ld, ad] of [[0.001, 0.25], [0.002, 0.35]]) {
+        $('busy').textContent = 'Making a fast preview…'; await new Promise(r => setTimeout(r, 30));
+        try { const pm2 = C.toManifold(M, await readStep(buf, ld, ad)); if (prev) prev.delete(); prev = pm2; } catch (e) { break; }
+        if (prev.numTri() <= 25000) break;
+      }
+      if (prev && prev.numTri() > man.numTri() * 0.6) { prev.delete(); prev = null; }
+    }
+    if (prev) setBase(prev, f.name.replace(/\.(stl|step|stp|3mf)$/i, ''), man); else
     setBase(man, f.name.replace(/\.(stl|step|stp|3mf)$/i, '')); if (fixed) $('pname').textContent += ` · repaired: ${fixed}. Check it before you trust the mould.`; S.orient = C.autoOrient(M, scaled()); schedule(0);
   }
   catch (e) { $('busy').hidden = false; $('busy').textContent = e.message; }
@@ -344,10 +356,10 @@ function occt() {
   if (!occtP) occtP = new Promise((ok, no) => { const sc = document.createElement('script'); sc.src = './occt-import-js.js'; sc.onload = () => occtimportjs({ locateFile: f => './' + f }).then(ok, no); sc.onerror = () => no(new Error('Could not load the STEP reader.')); document.head.appendChild(sc); });
   return occtP;
 }
-async function readStep(buf) {
+async function readStep(buf, ld = 0.0004, ad = 0.12) {
   $('busy').textContent = 'Loading the STEP reader (first time only)…'; const o = await occt();
   $('busy').textContent = 'Meshing the STEP…'; await new Promise(r => setTimeout(r, 30));
-  const r = o.ReadStepFile(new Uint8Array(buf), { linearUnit: 'millimeter', linearDeflectionType: 'bounding_box_ratio', linearDeflection: 0.0004, angularDeflection: 0.12 });
+  const r = o.ReadStepFile(new Uint8Array(buf), { linearUnit: 'millimeter', linearDeflectionType: 'bounding_box_ratio', linearDeflection: ld, angularDeflection: ad });
   if (!r.success || !r.meshes.length) throw new Error('This STEP file could not be read. Try exporting it again, or as STL.');
   let n = 0, empty = 0; for (const m of r.meshes) { n += m.index.array.length; for (const bf of m.brep_faces || []) if (bf.last < bf.first) empty++; }
   const pos = new Float32Array(n * 3); let k = 0;
@@ -382,10 +394,11 @@ renderCalib();
 const PROJ_KEYS = ['drawInfo', 'mach', 'mat', 'mode', 'plastic', 'units', 'orient', 'orient3', 'draft', 'draftDeg', 'over', 'adv', 'vents', 'slots', 'clampSize', 'bolts', 'pry', 'coreOff', 'ventAt', 'ventLast', 'ventLastGates', 'gateN', 'pins', 'cav', 'marks', 'gateStyle', 'calib'];
 function b64(u8) { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); }
 function unb64(t) { const bin = atob(t), b = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i); return b; }
+$('detailBtn').onclick = () => { detail.full = !detail.full; detail.auto = false; detailBar(); schedule(0); if (detail.full) $('busy').textContent = 'Building at full detail…'; };
 $('projSave').onclick = () => {
   if (!base) return;
   const st = {}; for (const k of PROJ_KEYS) if (S[k] !== undefined) st[k] = S[k];
-  const proj = { app: 'mould-generator', version: 1, saved: new Date().toISOString(), name: S.name, settings: st, part: b64(new Uint8Array(C.stlBinary(C.meshOf(base), false))) };
+  const proj = { app: 'mould-generator', version: 1, saved: new Date().toISOString(), name: S.name, settings: st, part: b64(new Uint8Array(C.stlBinary(C.meshOf(baseFull || base), false))) };
   save(new TextEncoder().encode(JSON.stringify(proj)), (S.name || 'part').replace(/[^\w\- ]/g, '') + '.mould.json');
 };
 async function openProject(p) {
@@ -400,8 +413,23 @@ async function openProject(p) {
   $('pname').textContent = `Project: ${p.name || 'part'}${p.saved ? ' · saved ' + new Date(p.saved).toLocaleString() : ''}`;
   draw.fitted = false; schedule(0);
 }
-function setBase(m, name) { if (base) base.delete(); base = m; S.name = name; S.over = {}; S.adv = {}; S.orient = 0; S.orient3 = null; $('pname').textContent = name === 'sample' ? 'Showing sample part: cap with boss and tab' : name === 'sample tee' ? 'Showing sample part: coolant tee with barbs' : name === 'casing hook' ? 'Showing sample part: casing hook' : name === 'back panel' ? 'Showing sample part: back panel 2025-04-2-V2' : 'Loaded: ' + name; S.coreOff = {}; S.ventAt = []; S.ventLast = null; S.pins = { on: null, ejectAuto: true, ejectAt: [] }; S.marks = []; if (typeof renderMarks === 'function') renderMarks(); schedule(0); }
-const scaled = () => base.scale([S.units, S.units, S.units]);
+function setBase(m, name, full = null) { if (base) base.delete(); if (baseFull) baseFull.delete(); base = m; baseFull = full; detail.full = false; detail.nPrev = full ? m.numTri() : 0; detail.nFull = full ? full.numTri() : 0; detailBar(); S.name = name; S.over = {}; S.adv = {}; S.orient = 0; S.orient3 = null; $('pname').textContent = name === 'sample' ? 'Showing sample part: cap with boss and tab' : name === 'sample tee' ? 'Showing sample part: coolant tee with barbs' : name === 'casing hook' ? 'Showing sample part: casing hook' : name === 'back panel' ? 'Showing sample part: back panel 2025-04-2-V2' : 'Loaded: ' + name; S.coreOff = {}; S.ventAt = []; S.ventLast = null; S.pins = { on: null, ejectAuto: true, ejectAt: [] }; S.marks = []; if (typeof renderMarks === 'function') renderMarks(); schedule(0); }
+const scaled = () => (detail.full && baseFull ? baseFull : base).scale([S.units, S.units, S.units]);
+// ---------- fast preview for dense STEP files: settings work on a lighter mesh, files are made from the full one ----------
+const detail = { full: false, nPrev: 0, nFull: 0 }, afterBuild = [];
+function detailBar() {
+  const bar = $('detailBar'); bar.hidden = !baseFull; if (!baseFull) return;
+  const f = n => n.toLocaleString('en').replace(/,/g, ' ');
+  $('detailTxt').textContent = detail.full ? `Full detail: ${f(detail.nFull)} faces. Changes rebuild slowly.` : `Fast preview: ${f(detail.nPrev)} of ${f(detail.nFull)} faces. Downloads, G-code, drawings and the setup sheet rebuild at full detail first.`;
+  $('detailBtn').textContent = detail.full ? 'Back to fast preview' : 'Show full detail';
+}
+function ensureFull() {
+  if (!baseFull || detail.full) return Promise.resolve();
+  detail.full = true; detail.auto = true; detail.building = true; detailBar();
+  return new Promise(ok => { afterBuild.push(() => { detail.building = false; ok(); }); schedule(0); $('busy').textContent = 'Building at full detail…'; });
+}
+const needFull = fn => (...a) => { if (baseFull && !detail.full) ensureFull().then(() => fn(...a)); else fn(...a); };
+const needFullBtn = fn => e => { if (e.target.closest('button')) needFull(fn)(e); };
 
 // ---------- adjustable fields (semi-auto) ----------
 const FEED = [['angle', 'Gate side, °', 15, 'side'], ['runnerD', 'Runner Ø, mm', 0.5, 'side'], ['runnerLen', 'Runner length, mm', 1, 'side'], ['gateW', 'Gate width, mm', 0.5, 'side'], ['gateT', 'Gate thickness, mm', 0.1, 'side'], ['directX', 'Sprue X, mm', 0.5, 'direct'], ['directY', 'Sprue Y, mm', 0.5, 'direct'], ['gateSpread', 'Gate spacing from middle, mm', 0.5, 'two'], ['sprueD', 'Sprue entry Ø, mm', 0.5, 'all']];
@@ -435,7 +463,11 @@ const effMode = () => S.mode || C.MACHINES[S.mach].mode;
 
 // ---------- pipeline ----------
 let timer = 0, dirty = 9;
-function schedule(level) { dirty = Math.min(dirty, level); clearTimeout(timer); $('busy').hidden = false; $('busy').textContent = 'Building…'; timer = setTimeout(rebuild, 60); }
+function schedule(level) {
+  // after a full-detail build made for a download, the next change goes back to the fast preview
+  if (detail.auto && !detail.building) { detail.auto = false; detail.full = false; detailBar(); level = 0; }
+  dirty = Math.min(dirty, level); clearTimeout(timer); $('busy').hidden = false; $('busy').textContent = 'Building…'; timer = setTimeout(rebuild, 60); }
+const partCache = { oriented: null, key: null, v: null, feed: null };
 let oriented = null, td0 = null, mesh0 = null, env0 = null, cores0 = [], fp0 = null;
 const coreOn = c => !S.coreOff[c.key];
 function rebuild() {
@@ -459,21 +491,30 @@ function rebuild() {
     // draft
     const pre = three ? T.classify3(mesh0, adv.zp, 0, mat.recDraft, mask0) : C.classify(td0, adv.zp, mat.recDraft, mask0, env0), tot = pre.area.reduce((a, b) => a + b, 0);
     const deg = S.draft === 'auto' ? mat.recDraft : S.draft === 'custom' ? S.draftDeg : 0;
-    let drafted = oriented, draftFail = false;
-    if (deg > 0) { const d = three ? T.addDraft3(M, oriented, mesh0, adv.zp, deg, mask0) : C.addDraft(M, oriented, adv.zp, deg, mask0, env0); if (d) drafted = d; else draftFail = true; }
-    const s = 1 + adv.shrink / 100; if (part) part.delete(); part = drafted.scale([s, s, s]); if (drafted !== oriented) drafted.delete();
-    // markings: raised letters are added to the part (so they are cut into the mould), sunk ones are cut from it
-    for (const mk of S.marks || []) { const ms = C.markSolid(M, { ...mk, minStroke: S.mat === 'alu' ? 1.05 : 0.35 }); if (!ms) continue; const np = mk.raised ? part.add(ms) : part.subtract(ms); part.delete(); ms.delete(); part = np; }
-    partMesh = C.meshOf(part); const zp = adv.zp * s;
-    const coresF = (three ? C.findCores(M, part, DIR3) : C.findCores(M, part)).filter(coreOn), fpF = three ? T.fixedPins(M, part) : null;
-    const maskF = C.coreMask(partMesh, three ? [...coresF, ...fpF.down, ...fpF.side] : coresF);
-    const tdF = C.triData(partMesh), envF = three ? null : C.envelope(partMesh, part), post = three ? T.classify3(partMesh, zp, 0, mat.recDraft, maskF) : C.classify(tdF, zp, mat.recDraft, maskF, envF);
-    const spots = three ? null : C.findPinSpots(M, part, partMesh, envF, zp, 'A');
+    // the drafted, scaled part and its analysis only change with these settings: reuse them when only vents, slots, gate etc. changed
+    const s = 1 + adv.shrink / 100, pkey = JSON.stringify([adv.zp, deg, adv.shrink, S.marks || [], S.coreOff, S.mat, mode, S.units]);
+    let draftFail = false, zp, coresF, fpF, maskF, tdF, envF, post, spots;
+    if (partCache.oriented === oriented && partCache.key === pkey && part) ({ draftFail, zp, coresF, fpF, maskF, tdF, envF, post, spots } = partCache.v);
+    else {
+      let drafted = oriented;
+      if (deg > 0) { const d = three ? T.addDraft3(M, oriented, mesh0, adv.zp, deg, mask0) : C.addDraft(M, oriented, adv.zp, deg, mask0, env0); if (d) drafted = d; else draftFail = true; }
+      if (part) part.delete(); part = drafted.scale([s, s, s]); if (drafted !== oriented) drafted.delete();
+      // markings: raised letters are added to the part (so they are cut into the mould), sunk ones are cut from it
+      for (const mk of S.marks || []) { const ms = C.markSolid(M, { ...mk, minStroke: S.mat === 'alu' ? 1.05 : 0.35 }); if (!ms) continue; const np = mk.raised ? part.add(ms) : part.subtract(ms); part.delete(); ms.delete(); part = np; }
+      partMesh = C.meshOf(part); zp = adv.zp * s;
+      coresF = (three ? C.findCores(M, part, DIR3) : C.findCores(M, part)).filter(coreOn), fpF = three ? T.fixedPins(M, part) : null;
+      maskF = C.coreMask(partMesh, three ? [...coresF, ...fpF.down, ...fpF.side] : coresF);
+      tdF = C.triData(partMesh), envF = three ? null : C.envelope(partMesh, part), post = three ? T.classify3(partMesh, zp, 0, mat.recDraft, maskF) : C.classify(tdF, zp, mat.recDraft, maskF, envF);
+      spots = three ? null : C.findPinSpots(M, part, partMesh, envF, zp, 'A');
+      partCache.oriented = oriented; partCache.key = pkey; partCache.v = { draftFail, zp, coresF, fpF, maskF, tdF, envF, post, spots }; partCache.feed = null;
+    }
     const pinsOn = !three && (S.pins.on ?? spots.screw.length > 0);
     const backPins = pinsOn ? { half: 'A', screw: spots.screw, eject: [...(S.pins.ejectAt.length ? [] : S.pins.ejectAuto ? spots.ejectCands.slice(0, 1) : []), ...S.pins.ejectAt.map(q => ({ x: q[0], y: q[1] }))] } : null;
     // feed
     const machEff = { ...mach, nozzle: adv.nozzle };
-    autoF = three ? { gateType: 'direct', sprueD: adv.nozzle + 0.5, directX: zp, ...T.autoFeed3(part, partMesh, zp, coresF) } : C.autoFeed(part, partMesh, zp, mode, machEff, mat, coresF);
+    const fkey = JSON.stringify([mode, machEff, S.mat]);
+    if (partCache.feed && partCache.feed.key === fkey) autoF = { ...partCache.feed.v };
+    else { autoF = three ? { gateType: 'direct', sprueD: adv.nozzle + 0.5, directX: zp, ...T.autoFeed3(part, partMesh, zp, coresF) } : C.autoFeed(part, partMesh, zp, mode, machEff, mat, coresF); partCache.feed = { key: fkey, v: { ...autoF } }; }
     if (mode === 'vice') autoF.gateType = 'side';
     const eff = { ...autoF, ...S.over }; if (mode === 'vice') eff.gateType = 'side'; if (three) { eff.gateType = 'direct'; eff.directX = zp; eff.gates = 1; }
     if (res) res.pieces.forEach(p => { try { p.man.delete(); } catch (e) { } });
@@ -489,13 +530,14 @@ function rebuild() {
     }
     const CNCROT = { A: [180, 0, 0], B: [0, 0, 0], base: [0, 0, 0], left: [0, -90, 0], right: [0, 90, 0] };
     res.pieces.forEach(p => p.cnc = CNCROT[p.key] || [0, 0, 0]);
-    res.walls = F.wallThickness(M, part, partMesh); res.post = post; res.tot = tot; res.zp = zp; res.eff = eff; res.mode = mode; res.coresF = coresF;
+    res.walls = partCache.v.walls || (partCache.v.walls = F.wallThickness(M, part, partMesh)); res.post = post; res.tot = tot; res.zp = zp; res.eff = eff; res.mode = mode; res.coresF = coresF;
     if (S.over.gateAt && res.info.gateDir) eff.angle = Math.round((Math.atan2(res.info.gateDir[1], res.info.gateDir[0]) / Math.PI * 180 + 360) % 360);
     $('bolts').checked = bolts;
     $('cav').hidden = three; if (three && S.cav !== '1') S.cav = '1';
     res.spots = spots; res.pinsOn = pinsOn; if (!res.pins) res.pins = [];
     renderCores(); renderPins(); renderFeedFields(eff); renderAdv(adv); report(pre, post, tot, deg, draftFail, eff, mode, mach, mat);
     $('busy').hidden = true; $('fpct').dataset.v = ''; fillReport(); if (S.tab === 'cnc') cncPieces(); else draw(lvl <= 0);
+    afterBuild.splice(0).forEach(f => { try { f(); } catch (e) { console.error(e); } });
   } catch (e) { console.error(e); $('busy').hidden = false; $('busy').textContent = 'Could not build: ' + e.message; }
 }
 
@@ -760,7 +802,7 @@ function sheetHTML() {
   ${warn.length ? `<h2 class="warn">Check these</h2><ul class="warn">${warn.map(w => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
   <p class="sub" style="margin-top:16px">Made by the mould generator. Simplified checks: a guide, not a flow simulation.</p></body></html>`;
 }
-$('sheetBtn').onclick = () => { if (!res) return; $('drawForm').hidden = true; const h = sheetHTML(); $('sheetFrame').srcdoc = h; $('sheetOv').hidden = false; $('sheetNote').textContent = ''; docLast = { html: h, name: (S.name || 'part').replace(/[^\w\- ]/g, '') + '_setup-sheet.html' }; };
+$('sheetBtn').onclick = needFull(() => { if (!res) return; $('drawForm').hidden = true; const h = sheetHTML(); $('sheetFrame').srcdoc = h; $('sheetOv').hidden = false; $('sheetNote').textContent = ''; docLast = { html: h, name: (S.name || 'part').replace(/[^\w\- ]/g, '') + '_setup-sheet.html' }; });
 $('sheetClose').onclick = () => { $('sheetOv').hidden = true; };
 // PDF: built here (printing is blocked inside the claude.ai viewer). Drawings stay vector; the setup sheet is a picture of the page.
 const loadScript = src => new Promise((ok, no) => { const el = document.createElement('script'); el.src = src; el.onload = ok; el.onerror = () => no(new Error('could not load ' + src)); document.head.appendChild(el); });
@@ -863,7 +905,7 @@ function drawingSet() {
     else { if (it.half && (it.features || []).length) it.detailRef = no(numOf.get(it)) + '.1'; pages.push(D.pieceSheet(it, opts)); } });
   return pages.map((p, k) => p.replace('@@SHEET@@', `${k + 1} / ${pages.length}`));
 }
-$('drawBtn').onclick = () => {
+$('drawBtn').onclick = needFull(() => {
   if (!res) return; $('busy').hidden = false; $('busy').textContent = 'Drawing the views…';
   setTimeout(() => {
     try {
@@ -874,7 +916,7 @@ $('drawBtn').onclick = () => {
     } catch (e) { console.error(e); $('sheetNote').textContent = 'Could not make the drawings: ' + e.message; }
     $('busy').hidden = true;
   }, 30);
-};
+});
 function renderPins() {
   const el = $('pinMsg'), dl = $('dlPins');
   if (!res || res.three || !res.spots) { el.hidden = true; dl.innerHTML = ''; return; }
@@ -896,7 +938,7 @@ $('pinMsg').addEventListener('click', e => { const b = e.target.closest('button[
   if (a === 'ejauto') { S.pins.ejectAt = []; S.pins.ejectAuto = true; }
   if (a === 'ejnone') { S.pins.ejectAuto = !S.pins.ejectAuto; }
   schedule(3); });
-$('dlPins').addEventListener('click', e => { const b = e.target.closest('button'); if (!b || !res) return; const c = (res.pins || [])[+b.dataset.i]; if (c) save(C.stlBinary(c.mesh, false), nm(c.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/-+$/, ''))); });
+$('dlPins').addEventListener('click', needFullBtn(e => { const b = e.target.closest('button'); if (!b || !res) return; const c = (res.pins || [])[+b.dataset.i]; if (c) save(C.stlBinary(c.mesh, false), nm(c.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/-+$/, ''))); }));
 function endPick() { S.picking = false; $('pick').classList.remove('on'); $('pick').textContent = 'Place gate'; $('pick').classList.add('pri'); $('hint').hidden = true; }
 
 // downloads
@@ -907,11 +949,11 @@ async function save(buf, name, type = 'model/stl') {
   if (window.claude?.use) { st.textContent = 'Downloads are not available in this view.'; return; }
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([buf], { type })); a.download = name; document.body.appendChild(a); a.click(); st.textContent = 'Saved ' + name; setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000); }
 const nm = s => (S.name || 'part').replace(/[^\w\- ]/g, '') + '_' + S.mach + '_' + S.mat + '_' + s + '.stl';
-$('dlPieces').addEventListener('click', e => { const b = e.target.closest('button'); if (!b || !res) return; const p = res.pieces[+b.dataset.i]; if (p) save(p.exp(), nm(p.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/-+$/, ''))); });
-$('dlCores').addEventListener('click', e => { const b = e.target.closest('button'); if (!b || !res) return; const c = res.cores[+b.dataset.i]; if (!c) return;
+$('dlPieces').addEventListener('click', needFullBtn(e => { const b = e.target.closest('button'); if (!b || !res) return; const p = res.pieces[+b.dataset.i]; if (p) save(p.exp(), nm(p.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/-+$/, ''))); }));
+$('dlCores').addEventListener('click', needFullBtn(e => { const b = e.target.closest('button'); if (!b || !res) return; const c = res.cores[+b.dataset.i]; if (!c) return;
   const flip = { vert: c.mesh.vert.slice(), tri: c.mesh.tri }; for (let i = 0; i < flip.vert.length; i += 3) { const q = C.rotPoint(c.rot, [flip.vert[i], flip.vert[i + 1], flip.vert[i + 2]]); flip.vert[i] = q[0]; flip.vert[i + 1] = q[1]; flip.vert[i + 2] = q[2]; }
-  save(C.stlBinary(flip, true), nm('insert-' + coreLabel(c.name).replace(/\s+/g, '-'))); });
-$('dlP').onclick = () => partMesh && save(C.stlBinary(partMesh, false), nm('moulded-part'));
+  save(C.stlBinary(flip, true), nm('insert-' + coreLabel(c.name).replace(/\s+/g, '-'))); }));
+$('dlP').onclick = needFull(() => partMesh && save(C.stlBinary(partMesh, false), nm('moulded-part')));
 
 // ================= CNC tab =================
 const CNC = { tools: CAM.TOOLS_DEFAULT.map(t => ({ ...t })), dir: 'x', zero: 'pause', show: 'cut', text: null, pm: null, hm: null, st: null, idx: 0, playing: false, res: null, name: '' };
@@ -998,7 +1040,7 @@ function makeProgram() {
     $('busy').hidden = true;
   }, 40);
 }
-$('cMake').onclick = () => res && makeProgram();
+$('cMake').onclick = needFull(() => res && makeProgram());
 $('cFiles').addEventListener('click', e => { const b = e.target.closest('button'); if (!b || !CNC.files) return; const f = CNC.files[+b.dataset.i]; if (f) save(new TextEncoder().encode(f.text), f.name); });
 $('cStopDl').onclick = () => save(C.stlBinary(C.meshOf(C.cornerStop(M)), false), 'corner-stop_3018.stl');
 $('cSave').onclick = () => CNC.text && save(new TextEncoder().encode(CNC.text), CNC.name || 'mould.nc');

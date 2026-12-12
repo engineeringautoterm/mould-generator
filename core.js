@@ -418,6 +418,7 @@ export function autoFeed(part, mesh, zp, mode, machine, mat, cores = []) {
 }
 
 // ---------- build mould ----------
+const SPLIT_CACHE = { part: null, zp: null, mesh: null, X: null, Y: null };
 function buildMould1(M, part, mesh, o) {
   const { Manifold } = M, zp = o.zp, mat = MOULD_MATS[o.mat], keep = [];
   let b = part.boundingBox();
@@ -715,7 +716,10 @@ function buildMould1(M, part, mesh, o) {
   // inside the part's outline the split follows the part: the top half reaches down into an open casing as a core,
   // the bottom half up into one that opens downward; through holes are shut off where they are narrowest
   if (o.followPart !== false) {
-    const { X, Y } = splitRegions(M, part, mesh, zp, K);
+    // the regions depend only on the part and the parting height: keep the last ones, so changing vents, slots or the gate rebuilds faster
+    let sr = SPLIT_CACHE.part === part && SPLIT_CACHE.zp === zp && SPLIT_CACHE.mesh === mesh ? SPLIT_CACHE : null;
+    if (!sr) { for (const m of [SPLIT_CACHE.X, SPLIT_CACHE.Y]) if (m) try { m.delete(); } catch (e) { } const r = splitRegions(M, part, mesh, zp); if (r.X) r.X.numTri(); if (r.Y) r.Y.numTri(); Object.assign(SPLIT_CACHE, { part, zp, mesh, X: r.X, Y: r.Y }); sr = SPLIT_CACHE; }
+    const { X, Y } = sr;
     if (X) { A0 = K(A0.add(X)); B0 = K(B0.subtract(X)); info.coreDown = true; }
     if (Y) { A0 = K(A0.subtract(Y)); B0 = K(B0.add(Y)); info.coreUp = true; }
   }
