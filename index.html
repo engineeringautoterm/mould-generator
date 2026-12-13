@@ -494,7 +494,7 @@ function rebuild() {
     // the drafted, scaled part and its analysis only change with these settings: reuse them when only vents, slots, gate etc. changed
     const s = 1 + adv.shrink / 100, pkey = JSON.stringify([adv.zp, deg, adv.shrink, S.marks || [], S.coreOff, S.mat, mode, S.units]);
     let draftFail = false, zp, coresF, fpF, maskF, tdF, envF, post, spots;
-    if (partCache.oriented === oriented && partCache.key === pkey && part) ({ draftFail, zp, coresF, fpF, maskF, tdF, envF, post, spots } = partCache.v);
+    if (partCache.oriented === oriented && partCache.key === pkey && part) ({ draftFail, zp, coresF, fpF, maskF, tdF, envF, post } = partCache.v);
     else {
       let drafted = oriented;
       if (deg > 0) { const d = three ? T.addDraft3(M, oriented, mesh0, adv.zp, deg, mask0) : C.addDraft(M, oriented, adv.zp, deg, mask0, env0); if (d) drafted = d; else draftFail = true; }
@@ -505,11 +505,15 @@ function rebuild() {
       coresF = (three ? C.findCores(M, part, DIR3) : C.findCores(M, part)).filter(coreOn), fpF = three ? T.fixedPins(M, part) : null;
       maskF = C.coreMask(partMesh, three ? [...coresF, ...fpF.down, ...fpF.side] : coresF);
       tdF = C.triData(partMesh), envF = three ? null : C.envelope(partMesh, part), post = three ? T.classify3(partMesh, zp, 0, mat.recDraft, maskF) : C.classify(tdF, zp, mat.recDraft, maskF, envF);
-      spots = three ? null : C.findPinSpots(M, part, partMesh, envF, zp, 'A');
-      partCache.oriented = oriented; partCache.key = pkey; partCache.v = { draftFail, zp, coresF, fpF, maskF, tdF, envF, post, spots }; partCache.feed = null;
+      spots = null;
+      partCache.oriented = oriented; partCache.key = pkey; partCache.v = { draftFail, zp, coresF, fpF, maskF, tdF, envF, post }; partCache.feed = null;
     }
+    // ejector pins push from the half the part stays in (the one forming its inside), unless set by hand
+    const pv = partCache.v; if (!three && !pv.hold) pv.hold = C.holdingHalf(M, part, partMesh, zp);
+    const pinHalf = three ? 'A' : S.pins.half === 'A' || S.pins.half === 'B' ? S.pins.half : pv.hold;
+    if (!three) { pv.spots = pv.spots || {}; spots = pv.spots[pinHalf] || (pv.spots[pinHalf] = C.findPinSpots(M, part, partMesh, envF, zp, pinHalf)); }
     const pinsOn = !three && (S.pins.on ?? spots.screw.length > 0);
-    const backPins = pinsOn ? { half: 'A', screw: spots.screw, eject: [...(S.pins.ejectAt.length ? [] : S.pins.ejectAuto ? spots.ejectCands.slice(0, 1) : []), ...S.pins.ejectAt.map(q => ({ x: q[0], y: q[1] }))] } : null;
+    const backPins = pinsOn ? { half: pinHalf, screw: spots.screw, eject: [...(S.pins.ejectAt.length ? [] : S.pins.ejectAuto ? spots.ejectCands.slice(0, 1) : []), ...S.pins.ejectAt.map(q => ({ x: q[0], y: q[1] }))] } : null;
     // feed
     const machEff = { ...mach, nozzle: adv.nozzle };
     const fkey = JSON.stringify([mode, machEff, S.mat]);
@@ -534,7 +538,7 @@ function rebuild() {
     if (S.over.gateAt && res.info.gateDir) eff.angle = Math.round((Math.atan2(res.info.gateDir[1], res.info.gateDir[0]) / Math.PI * 180 + 360) % 360);
     $('bolts').checked = bolts;
     $('cav').hidden = three; if (three && S.cav !== '1') S.cav = '1';
-    res.spots = spots; res.pinsOn = pinsOn; if (!res.pins) res.pins = [];
+    res.spots = spots; res.pinsOn = pinsOn; res.pinHalf = pinHalf; res.pinHold = pv.hold; if (!res.pins) res.pins = [];
     renderCores(); renderPins(); renderFeedFields(eff); renderAdv(adv); report(pre, post, tot, deg, draftFail, eff, mode, mach, mat);
     $('busy').hidden = true; $('fpct').dataset.v = ''; fillReport(); if (S.tab === 'cnc') cncPieces(); else draw(lvl <= 0);
     afterBuild.splice(0).forEach(f => { try { f(); } catch (e) { console.error(e); } });
@@ -924,8 +928,11 @@ function renderPins() {
   const nS = pins.filter(r => r.kind === 'screw').length, nE = pins.filter(r => r.kind === 'eject').length, strips = (res.pins || []).filter(c => c.kind === 'strip');
   const esc = v => String(v).replace(/[<&]/g, '');
   let h = `<label class="chk" style="margin:0 0 6px"><input type="checkbox" id="pinsOn" ${res.pinsOn ? 'checked' : ''}>Pins from the back (ejector pins under a strip)</label>`;
+  const ph = S.pins.half || 'auto', hb = (v, t) => `<button type="button" data-act="ph${v}" aria-pressed="${ph === v}" style="flex:none;padding:4px 10px;min-height:32px">${t}</button>`;
+  h += `<div class="meta" style="margin:2px 0 6px">Push from <span class="seg" style="display:inline-flex;width:auto;vertical-align:middle">${hb('auto', `Auto (half ${res.pinHold})`)}${hb('A', 'Half A')}${hb('B', 'Half B')}</span></div>`;
+  if (res.pinsOn && ph !== 'auto' && ph !== res.pinHold) h += `<div class="meta" style="color:#a15c00;margin:-2px 0 6px">The part stays in half ${res.pinHold} when the mould opens (it shrinks onto that side), so pins in half ${ph} may push against nothing.</div>`;
   if (res.pinsOn) {
-    h += `${nS ? `${nS} screw hole${nS > 1 ? 's' : ''} moulded by pins that also push the part out. ` : ''}${nE} ejector pin${nE !== 1 ? 's' : ''}${S.pins.ejectAt.length ? ' where you tapped' : nE ? ' on a flat spot inside' + (nS ? ', in a row with screw pins' : '') : ''}. Heads sit under ${strips.length} strip${strips.length !== 1 ? 's' : ''} in pockets on the back of half A, held by countersunk M5 screws; push the pins out through the hole over each one with a punch.`;
+    h += `${nS ? `${nS} screw hole${nS > 1 ? 's' : ''} moulded by pins that also push the part out. ` : ''}${nE} ejector pin${nE !== 1 ? 's' : ''}${S.pins.ejectAt.length ? ' where you tapped' : nE ? ' on a flat spot inside' + (nS ? ', in a row with screw pins' : '') : ''}. Heads sit under ${strips.length} strip${strips.length !== 1 ? 's' : ''} in pockets on the back of half ${res.pinHalf}, held by countersunk M5 screws; push the pins out through the hole over each one with a punch.`;
     h += `<div style="margin:6px 0;display:flex;gap:6px;flex-wrap:wrap"><button class="btn" data-act="ejpick">Place an ejector pin</button>${S.pins.ejectAt.length ? '<button class="btn" data-act="ejauto">Back to auto</button>' : `<button class="btn" data-act="ejnone">${S.pins.ejectAuto ? 'No ejector pin' : 'Auto ejector pin'}</button>`}</div>`;
     if (pins.length) h += '<div class="meta" style="margin-top:4px">' + pins.map(r => `Pin ${r.n}: ${esc(r.stock)}, cut to ${r.cut} mm (head to tip); ${esc(r.tip)}`).join('<br>') + (taps.length ? `<br>Strip screws: ${taps.length} × M5 countersunk; ${S.mat === 'alu' ? 'positions spot-marked, drill Ø4.2 × 10 and tap by hand' : 'Ø4.2 holes printed, tap by hand'}.` : '') + `<br>Pin holes: ${S.mat === 'alu' ? 'the CNC roughs them; ream through' : 'printed with clearance; ream if tight'} to the pin size for a sliding fit.</div>`;
   } else h += sp.screw.length ? '' : 'No screw holes found to mould with pins. Tick to add an ejector pin anyway.';
@@ -934,6 +941,7 @@ function renderPins() {
 }
 $('pinMsg').addEventListener('change', e => { if (e.target.id === 'pinsOn') { S.pins.on = e.target.checked; schedule(3); } });
 $('pinMsg').addEventListener('click', e => { const b = e.target.closest('button[data-act]'); if (!b) return; const a = b.dataset.act;
+  if (a === 'phauto' || a === 'phA' || a === 'phB') { S.pins.half = a === 'phauto' ? 'auto' : a.slice(2); S.pins.ejectAt = []; schedule(3); return; }
   if (a === 'ejpick') { S.picking = 'eject'; $('pick').classList.add('on'); $('pick').classList.remove('pri'); $('pick').textContent = 'Cancel'; $('hint').textContent = 'Turn the view as usual, then tap the part where an ejector pin should push'; $('hint').hidden = false; if (S.show !== 'check') { S.show = 'check'; syncSegs(); draw(); } return; }
   if (a === 'ejauto') { S.pins.ejectAt = []; S.pins.ejectAuto = true; }
   if (a === 'ejnone') { S.pins.ejectAuto = !S.pins.ejectAuto; }

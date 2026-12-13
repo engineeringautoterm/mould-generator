@@ -419,6 +419,18 @@ export function autoFeed(part, mesh, zp, mode, machine, mat, cores = []) {
 
 // ---------- build mould ----------
 const SPLIT_CACHE = { part: null, zp: null, mesh: null, X: null, Y: null };
+function splitCached(M, part, mesh, zp) {
+  if (SPLIT_CACHE.part === part && SPLIT_CACHE.zp === zp && SPLIT_CACHE.mesh === mesh) return SPLIT_CACHE;
+  for (const m of [SPLIT_CACHE.X, SPLIT_CACHE.Y]) if (m) try { m.delete(); } catch (e) { }
+  const r = splitRegions(M, part, mesh, zp); if (r.X) r.X.numTri(); if (r.Y) r.Y.numTri();
+  return Object.assign(SPLIT_CACHE, { part, zp, mesh, X: r.X, Y: r.Y });
+}
+// which half the part stays in when the mould opens: the one that reaches into it as a core (the part shrinks onto it).
+// That half forms the inside of a box-like part, so ejector pins push from its back.
+export function holdingHalf(M, part, mesh, zp) {
+  const { X, Y } = splitCached(M, part, mesh, zp), a = X ? X.volume() : 0, b = Y ? Y.volume() : 0;
+  return b > a * 1.2 && b > 1 ? 'B' : 'A';
+}
 function buildMould1(M, part, mesh, o) {
   const { Manifold } = M, zp = o.zp, mat = MOULD_MATS[o.mat], keep = [];
   let b = part.boundingBox();
@@ -717,9 +729,7 @@ function buildMould1(M, part, mesh, o) {
   // the bottom half up into one that opens downward; through holes are shut off where they are narrowest
   if (o.followPart !== false) {
     // the regions depend only on the part and the parting height: keep the last ones, so changing vents, slots or the gate rebuilds faster
-    let sr = SPLIT_CACHE.part === part && SPLIT_CACHE.zp === zp && SPLIT_CACHE.mesh === mesh ? SPLIT_CACHE : null;
-    if (!sr) { for (const m of [SPLIT_CACHE.X, SPLIT_CACHE.Y]) if (m) try { m.delete(); } catch (e) { } const r = splitRegions(M, part, mesh, zp); if (r.X) r.X.numTri(); if (r.Y) r.Y.numTri(); Object.assign(SPLIT_CACHE, { part, zp, mesh, X: r.X, Y: r.Y }); sr = SPLIT_CACHE; }
-    const { X, Y } = sr;
+    const { X, Y } = splitCached(M, part, mesh, zp);
     if (X) { A0 = K(A0.add(X)); B0 = K(B0.subtract(X)); info.coreDown = true; }
     if (Y) { A0 = K(A0.subtract(Y)); B0 = K(B0.add(Y)); info.coreUp = true; }
   }
